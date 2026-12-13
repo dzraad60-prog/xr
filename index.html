@@ -1,0 +1,2060 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fast VR/XR 3D Scene Viewer (SPZ / PLY / GLB / VSPLAT / FBX)</title>
+  <style>
+    :root {
+      --bg: #040507;
+      --panel: rgba(12, 15, 22, 0.90);
+      --panel-soft: rgba(255, 255, 255, 0.05);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #eef2f7;
+      --muted: #8b99ad;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --xr: #8b5cf6;
+      --xr-hover: #7c3aed;
+      --good: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+
+    #hud {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      pointer-events: none;
+      z-index: 10;
+      transition: opacity 0.15s ease;
+    }
+    #hud.hidden, #scenePanel.hidden { opacity: 0; pointer-events: none !important; }
+    #hud.hidden *, #scenePanel.hidden * { pointer-events: none !important; }
+
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      pointer-events: auto;
+    }
+
+    button, select, input[type="text"], input[type="number"] {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      outline: none;
+    }
+    button:hover, select:hover { background: rgba(255, 255, 255, 0.12); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: transparent; color: #fff; }
+    button.primary:hover { background: var(--accent-hover); }
+    button.xr { background: var(--xr); border-color: transparent; color: #fff; }
+    button.xr:hover:not(:disabled) { background: var(--xr-hover); }
+    button.active {
+      background: rgba(59, 130, 246, 0.25);
+      border-color: var(--accent);
+      color: #93c5fd;
+    }
+    button.danger:hover { background: rgba(239, 68, 68, 0.25); border-color: var(--err); color: #fecaca; }
+    input[type="text"] {
+      cursor: text;
+      width: 140px;
+      font-weight: 400;
+    }
+    input[type="text"]::placeholder { color: var(--muted); }
+    input[type="number"] {
+      cursor: text;
+      width: 100%;
+      padding: 4px 5px;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .slider-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    input[type="range"] {
+      width: 58px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
+
+    #scenePanel {
+      position: fixed;
+      top: 58px;
+      left: 10px;
+      width: 272px;
+      max-height: calc(100vh - 110px);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      z-index: 12;
+      overflow-y: auto;
+      transition: opacity 0.15s ease;
+    }
+    #scenePanel.empty { display: none; }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .obj-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .obj-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: var(--panel-soft);
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .obj-item:hover { background: rgba(255, 255, 255, 0.09); }
+    .obj-item.selected {
+      background: rgba(59, 130, 246, 0.20);
+      border-color: var(--accent);
+    }
+    .obj-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .obj-tag {
+      font-size: 9px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.09);
+      color: var(--muted);
+    }
+    .icon-btn {
+      padding: 2px 6px;
+      font-size: 11px;
+      line-height: 1.2;
+    }
+
+    .inspector {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .gizmo-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+    }
+    .gizmo-row button { padding: 4px; font-size: 11px; }
+    .vec-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .anim-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+    }
+    .anim-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+    .anim-row select { flex: 1; min-width: 0; font-size: 11px; padding: 4px 6px; }
+
+    #dropzone {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 20;
+    }
+    #dropzone.empty { pointer-events: auto; }
+    #dropzone .card {
+      text-align: center;
+      padding: 26px 32px;
+      border-radius: 16px;
+      background: rgba(10, 13, 19, 0.92);
+      border: 1.5px dashed rgba(255, 255, 255, 0.2);
+      max-width: 450px;
+      transition: border-color 0.15s, transform 0.15s, opacity 0.15s;
+    }
+    #dropzone.dragging {
+      background: rgba(59, 130, 246, 0.08);
+      pointer-events: auto;
+    }
+    #dropzone.dragging .card {
+      border-color: var(--accent);
+      transform: scale(1.02);
+      opacity: 1 !important;
+    }
+    #dropzone:not(.empty):not(.dragging) .card {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+    .card p { margin: 0 0 16px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+    .formats {
+      display: flex;
+      justify-content: center;
+      gap: 6px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .formats span {
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid var(--border);
+    }
+
+    #footer {
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      pointer-events: none;
+      font-size: 11px;
+      color: var(--muted);
+      z-index: 10;
+    }
+    .pill {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 9px;
+      pointer-events: auto;
+    }
+    #toast {
+      position: fixed;
+      bottom: 46px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(16, 20, 28, 0.96);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      z-index: 30;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s;
+      max-width: 85vw;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #toast.show { opacity: 1; }
+    #toast.error { border-color: var(--err); color: #fecaca; }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.4.0/spark.module.js",
+      "@viggle/splat-engine-three": "https://esm.sh/@viggle/splat-engine-three?external=three"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <input id="fileInput" type="file" multiple accept=".spz,.ply,.glb,.gltf,.vsplat,.splat,.ksplat,.sog,.rad,.fbx" hidden />
+  <input id="viggleAnimInput" type="file" accept=".glb,.gltf" hidden />
+  <input id="mixamoAnimInput" type="file" accept=".fbx,.glb,.gltf" hidden />
+
+  <div id="hud">
+    <div class="bar">
+      <button id="openBtn" class="primary">Open</button>
+      <button id="addBtn" title="Add another splat, GLB, or VSPLAT into the scene">+ Add</button>
+      <button id="appendBtn" title="When ON, dropped files are added to the current scene">Append: OFF</button>
+      <input id="urlInput" type="text" placeholder="Paste scene URL..." />
+      <button id="loadUrlBtn">Load</button>
+    </div>
+
+    <div class="bar">
+      <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
+      <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
+      <select id="vrPreset" title="VR Resolution & Stability Profile">
+        <option value="maxfps">VR: Max FPS (0.85x / 120K)</option>
+        <option value="smooth" selected>VR: Smooth & Sharp (1.00x)</option>
+        <option value="ultrasharp">VR: Ultra Sharp (1.20x)</option>
+        <option value="nograin">VR: Zero-Grain Full (1.00x)</option>
+      </select>
+      <button id="collisionBtn" class="active" title="Toggle splat obstacle collisions & scene clamping">Collide: ON</button>
+      <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
+      <button id="frameBtn" title="Frame scene [F]">Frame</button>
+      <button id="clearBtn">Clear</button>
+      <label class="slider-wrap" title="Brightness (Splats & GLB)">
+        Exp <input id="expSlider" type="range" min="0.20" max="1.40" step="0.05" value="0.72" />
+        <span id="expVal">0.72</span>
+      </label>
+      <select id="dprSelect" title="Desktop Resolution Scale">
+        <option value="1">1.0x</option>
+        <option value="1.5" selected>1.5x</option>
+        <option value="native">Native</option>
+      </select>
+    </div>
+
+    <div class="bar">
+      <span class="badge"><span class="dot"></span>Spark WebGL2</span>
+      <span class="badge" id="fpsBadge">-- FPS</span>
+      <span class="badge" id="infoBadge">Empty</span>
+    </div>
+  </div>
+
+  <div id="scenePanel" class="empty">
+    <div class="panel-head">
+      <span>Scene Objects</span>
+      <button id="addPanelBtn" class="icon-btn primary">+ Add</button>
+    </div>
+    <div id="objList" class="obj-list"></div>
+
+    <div id="inspector" class="inspector" style="display:none;">
+      <div class="panel-head">
+        <span id="selTitle">Selected</span>
+        <div style="display:flex;gap:4px;">
+          <button id="centerObjBtn" class="icon-btn" title="Place at scene center floor">Center</button>
+          <button id="focusObjBtn" class="icon-btn" title="Focus camera on selected object">Focus</button>
+        </div>
+      </div>
+
+      <div class="gizmo-row">
+        <button data-gizmo="off" class="active">Off</button>
+        <button data-gizmo="translate">Move [G]</button>
+        <button data-gizmo="rotate">Rot [T]</button>
+        <button data-gizmo="scale">Scale [Y]</button>
+      </div>
+
+      <div class="vec-grid">
+        <label class="field">Pos X <input id="posX" type="number" step="0.1" /></label>
+        <label class="field">Pos Y <input id="posY" type="number" step="0.1" /></label>
+        <label class="field">Pos Z <input id="posZ" type="number" step="0.1" /></label>
+        <label class="field">Rot Y° <input id="rotY" type="number" step="5" /></label>
+        <label class="field">Rot X° <input id="rotX" type="number" step="5" /></label>
+        <label class="field">Scale <input id="scaleU" type="number" step="0.05" min="0.01" /></label>
+      </div>
+
+      <div id="animBox" class="anim-box" style="display:none;">
+        <div class="panel-head">
+          <span id="animTitle">Animation</span>
+          <button id="playPauseBtn" class="icon-btn">Pause</button>
+        </div>
+        <div class="slider-wrap" style="padding:0;">
+          Speed <input id="speedSlider" type="range" min="-2.0" max="2.0" step="0.05" value="1.0" style="flex:1;" />
+          <span id="speedVal">1.00x</span>
+        </div>
+        <button id="loadAnimBtn" class="primary" style="width:100%;"></button>
+        <div id="clipRow" class="anim-row" style="display:none;">
+          <select id="clipSelect"></select>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="dropzone" class="empty">
+    <div class="card">
+      <h2>Drop 3D Scene Here</h2>
+      <div class="formats">
+        <span>.spz</span><span>.ply</span><span>.glb</span><span>.vsplat</span><span>.fbx</span><span>.splat</span><span>.ksplat</span>
+      </div>
+      <p>Auto-centered scenes, human-scaled characters, splat collisions & full VR toolbar.</p>
+      <button id="dropOpenBtn" class="primary">Choose File(s)</button>
+    </div>
+  </div>
+
+  <div id="footer">
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; Gizmo: G/T/Y/Esc &nbsp;|&nbsp; VR: Trigger+Stick Time, Grip Drag, 2-Pinch Scale &nbsp;|&nbsp; H: UI</div>
+    <div class="pill" id="loadTime">Ready</div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { TransformControls } from 'three/addons/controls/TransformControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+    import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+    import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+    import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+    import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+    import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+    import { VSplatLoader, SplatClipLoader } from '@viggle/splat-engine-three';
+    import { createVRToolbar } from './toolbar.js';
+
+    const canvas = document.getElementById('canvas');
+    const fileInput = document.getElementById('fileInput');
+    const viggleAnimInput = document.getElementById('viggleAnimInput');
+    const mixamoAnimInput = document.getElementById('mixamoAnimInput');
+    const dropzone = document.getElementById('dropzone');
+    const hud = document.getElementById('hud');
+    const scenePanel = document.getElementById('scenePanel');
+    const objListEl = document.getElementById('objList');
+    const inspectorEl = document.getElementById('inspector');
+    const selTitleEl = document.getElementById('selTitle');
+    const animBoxEl = document.getElementById('animBox');
+    const animTitleEl = document.getElementById('animTitle');
+    const loadAnimBtn = document.getElementById('loadAnimBtn');
+    const clipRowEl = document.getElementById('clipRow');
+    const clipSelect = document.getElementById('clipSelect');
+    const playPauseBtn = document.getElementById('playPauseBtn');
+    const speedSlider = document.getElementById('speedSlider');
+    const speedVal = document.getElementById('speedVal');
+
+    const openBtn = document.getElementById('openBtn');
+    const addBtn = document.getElementById('addBtn');
+    const addPanelBtn = document.getElementById('addPanelBtn');
+    const dropOpenBtn = document.getElementById('dropOpenBtn');
+    const appendBtn = document.getElementById('appendBtn');
+    const urlInput = document.getElementById('urlInput');
+    const loadUrlBtn = document.getElementById('loadUrlBtn');
+    const vrBtn = document.getElementById('vrBtn');
+    const arBtn = document.getElementById('arBtn');
+    const vrPreset = document.getElementById('vrPreset');
+    const collisionBtn = document.getElementById('collisionBtn');
+    const flipBtn = document.getElementById('flipBtn');
+    const frameBtn = document.getElementById('frameBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const expSlider = document.getElementById('expSlider');
+    const expVal = document.getElementById('expVal');
+    const dprSelect = document.getElementById('dprSelect');
+    const fpsBadge = document.getElementById('fpsBadge');
+    const infoBadge = document.getElementById('infoBadge');
+    const loadTimeEl = document.getElementById('loadTime');
+    const toastEl = document.getElementById('toast');
+
+    const posX = document.getElementById('posX');
+    const posY = document.getElementById('posY');
+    const posZ = document.getElementById('posZ');
+    const rotY = document.getElementById('rotY');
+    const rotX = document.getElementById('rotX');
+    const scaleU = document.getElementById('scaleU');
+    const centerObjBtn = document.getElementById('centerObjBtn');
+    const focusObjBtn = document.getElementById('focusObjBtn');
+
+    let toastTimer = null;
+    function showToast(msg, isError = false) {
+      toastEl.textContent = msg;
+      toastEl.className = isError ? 'show error' : 'show';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
+    }
+
+    // 1. WebGLRenderer tuned for VR & Splat throughput
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: true,
+      powerPreference: 'high-performance',
+      stencil: false,
+      depth: true
+    });
+    renderer.shadowMap.enabled = false;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.xr.enabled = true;
+    renderer.xr.setReferenceSpaceType('local-floor');
+
+    function applyDPR() {
+      if (renderer.xr.isPresenting) return;
+      const val = dprSelect.value;
+      const dpr = val === 'native'
+        ? window.devicePixelRatio
+        : Math.min(window.devicePixelRatio, parseFloat(val));
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+    }
+    applyDPR();
+
+    // 2. Scene, XR Rig, Subtle Lighting
+    const scene = new THREE.Scene();
+    const bgColor = new THREE.Color(0x040507);
+    scene.background = bgColor;
+    scene.environmentIntensity = 0.20;
+
+    const xrRig = new THREE.Group();
+    scene.add(xrRig);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.03, 1000);
+    camera.position.set(0, 1.5, 4.2);
+    xrRig.add(camera);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.target.set(0, 0.85, 0);
+    controls.update();
+
+    // TransformControls Gizmo for Desktop placement
+    const transformControls = new TransformControls(camera, canvas);
+    const gizmoHelper = transformControls.getHelper();
+    gizmoHelper.visible = false;
+    scene.add(gizmoHelper);
+
+    transformControls.addEventListener('dragging-changed', (e) => {
+      controls.enabled = !e.value;
+    });
+    transformControls.addEventListener('objectChange', () => {
+      if (selectedItem && selectedItem.isCharacter) {
+        clampAndMoveItem(selectedItem, selectedItem.object.position, true);
+      }
+      syncInspectorInputs();
+    });
+
+    const hemiLight = new THREE.HemisphereLight(0x94a3b8, 0x0f172a, 0.20);
+    scene.add(hemiLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.50);
+    dirLight.position.set(5, 10, 7);
+    scene.add(dirLight);
+
+    // 3. SparkRenderer
+    const spark = new SparkRenderer({
+      renderer,
+      preUpdate: false,
+      sortRadial: true,
+      maxStdDev: Math.sqrt(4.8),
+      maxPixelRadius: 140,
+      minAlpha: 2.5 / 255,
+      clipXY: 1.15,
+      lodRenderScale: 1.15,
+      coneFov0: 95,
+      coneFov: 155,
+      coneFoveate: 0.75,
+      behindFoveate: 0.35,
+      focalAdjustment: 1.0,
+      preBlurAmount: 0.0,
+      blurAmount: 0.30
+    });
+    scene.add(spark);
+
+    const contentRoot = new THREE.Group();
+    scene.add(contentRoot);
+
+    const VR_PRESETS = {
+      maxfps: {
+        scale: 0.85, lodSplatCount: 120_000, lodRenderScale: 1.6,
+        maxStdDev: Math.sqrt(4.2), maxPixelRadius: 72, minAlpha: 4.5 / 255, maxSh: 0,
+        coneFov0: 80, coneFov: 140, coneFoveate: 0.55, behindFoveate: 0.25, minSortIntervalMs: 25
+      },
+      smooth: {
+        scale: 1.00, lodSplatCount: 220_000, lodRenderScale: 1.25,
+        maxStdDev: Math.sqrt(4.5), maxPixelRadius: 88, minAlpha: 3 / 255, maxSh: 1,
+        coneFov0: 100, coneFov: 160, coneFoveate: 0.80, behindFoveate: 0.40, minSortIntervalMs: 16
+      },
+      ultrasharp: {
+        scale: 1.20, lodSplatCount: 280_000, lodRenderScale: 1.10,
+        maxStdDev: Math.sqrt(4.8), maxPixelRadius: 96, minAlpha: 2 / 255, maxSh: 1,
+        coneFov0: 105, coneFov: 165, coneFoveate: 0.85, behindFoveate: 0.45, minSortIntervalMs: 16
+      },
+      nograin: {
+        scale: 1.00, lodSplatCount: 500_000, lodRenderScale: 1.00,
+        maxStdDev: Math.sqrt(5.0), maxPixelRadius: 96, minAlpha: 2 / 255, maxSh: 1,
+        coneFov0: 180, coneFov: 180, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 0
+      }
+    };
+
+    function setSplatsMaxSh(targetSh) {
+      contentRoot.traverse((node) => {
+        if (node instanceof SplatMesh) {
+          if (node.userData.origMaxSh === undefined) node.userData.origMaxSh = node.maxSh ?? 3;
+          const desired = targetSh === null ? node.userData.origMaxSh : Math.min(targetSh, node.userData.origMaxSh);
+          if (node.maxSh !== desired) {
+            node.maxSh = desired;
+            node.updateGenerator();
+          }
+        }
+      });
+    }
+
+    function applyVRSettings() {
+      const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
+      spark.preUpdate = false;
+      spark.lodSplatCount = p.lodSplatCount;
+      spark.lodRenderScale = p.lodRenderScale;
+      spark.maxStdDev = p.maxStdDev;
+      spark.maxPixelRadius = p.maxPixelRadius;
+      spark.minAlpha = p.minAlpha;
+      spark.clipXY = 1.15;
+      spark.blurAmount = 0.30;
+      spark.coneFov0 = p.coneFov0;
+      spark.coneFov = p.coneFov;
+      spark.coneFoveate = p.coneFoveate;
+      spark.behindFoveate = p.behindFoveate;
+      spark.minSortIntervalMs = p.minSortIntervalMs;
+      setSplatsMaxSh(p.maxSh);
+    }
+
+    function applyDesktopSettings() {
+      spark.preUpdate = false;
+      spark.lodSplatCount = undefined;
+      spark.lodRenderScale = 1.15;
+      spark.maxStdDev = Math.sqrt(4.8);
+      spark.maxPixelRadius = 140;
+      spark.minAlpha = 2.5 / 255;
+      spark.clipXY = 1.15;
+      spark.blurAmount = 0.30;
+      spark.coneFov0 = 95;
+      spark.coneFov = 155;
+      spark.coneFoveate = 0.75;
+      spark.behindFoveate = 0.35;
+      spark.minSortIntervalMs = 0;
+      setSplatsMaxSh(null);
+    }
+
+    vrPreset.onchange = () => {
+      if (renderer.xr.isPresenting) applyVRSettings();
+    };
+
+    renderer.xr.addEventListener('sessionstart', () => {
+      const session = renderer.xr.getSession();
+      try { renderer.xr.setFoveation(1.0); } catch {}
+      gizmoHelper.visible = false;
+      applyVRSettings();
+
+      // Spawn VR user standing inside the room facing center (0, 1, 0)
+      xrRig.position.set(0, 0, Math.min(2.6, Math.max(1.2, (sceneBounds.max.z - sceneBounds.min.z) * 0.28)));
+      xrRig.rotation.set(0, 0, 0);
+
+      if (session?.environmentBlendMode && session.environmentBlendMode !== 'opaque') {
+        scene.background = null;
+        renderer.setClearAlpha(0);
+      }
+      vrToolbar.onSessionStart();
+    });
+
+    renderer.xr.addEventListener('sessionend', () => {
+      scene.background = bgColor;
+      renderer.setClearAlpha(1);
+      xrRig.position.set(0, 0, 0);
+      xrRig.rotation.set(0, 0, 0);
+      if (selectedItem && gizmoMode !== 'off') gizmoHelper.visible = true;
+      applyDesktopSettings();
+      applyDPR();
+      vrToolbar.onSessionEnd();
+    });
+
+    if (navigator.xr) {
+      navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
+        vrBtn.disabled = !ok;
+        vrBtn.title = ok ? 'Enter VR' : 'VR not supported';
+      }).catch(() => {});
+      navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
+        arBtn.disabled = !ok;
+        arBtn.title = ok ? 'Enter AR Passthrough' : 'AR not supported';
+      }).catch(() => {});
+    }
+
+    async function startXR(mode) {
+      const existing = renderer.xr.getSession();
+      if (existing) {
+        await existing.end();
+        return;
+      }
+      try {
+        const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
+        try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
+        const session = await navigator.xr.requestSession(mode, {
+          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+        });
+        await renderer.xr.setSession(session);
+      } catch (err) {
+        console.error(err);
+        showToast(`WebXR failed: ${err.message}`, true);
+      }
+    }
+
+    vrBtn.onclick = () => startXR('immersive-vr');
+    arBtn.onclick = () => startXR('immersive-ar');
+
+    function applyExposure() {
+      const exp = parseFloat(expSlider.value);
+      expVal.textContent = exp.toFixed(2);
+      hemiLight.intensity = 0.28 * exp;
+      dirLight.intensity = 0.70 * exp;
+      scene.environmentIntensity = 0.28 * exp;
+      contentRoot.traverse((node) => {
+        if (node instanceof SplatMesh && node.recolor) {
+          node.recolor.setScalar(exp);
+        }
+      });
+    }
+    applyExposure();
+    expSlider.oninput = applyExposure;
+
+    // ------------------------------------------------------------------
+    // Scene Bounds + Splat Spatial Collision Grid (64x64)
+    // ------------------------------------------------------------------
+    const GRID_N = 64;
+    let collisionsEnabled = true;
+    let globalTimeScale = 1.0;
+    let timeScope = 'selected'; // 'selected' | 'all'
+    const sceneBounds = new THREE.Box3(
+      new THREE.Vector3(-7, 0, -7),
+      new THREE.Vector3(7, 4.5, 7)
+    );
+    const collisionGrid = {
+      active: false,
+      minX: -7, maxX: 7, minZ: -7, maxZ: 7,
+      floorY: new Float32Array(GRID_N * GRID_N),
+      blocked: new Uint8Array(GRID_N * GRID_N)
+    };
+
+    collisionBtn.onclick = () => setCollisionsEnabled(!collisionsEnabled);
+    function setCollisionsEnabled(v) {
+      collisionsEnabled = !!v;
+      collisionBtn.textContent = `Collide: ${collisionsEnabled ? 'ON' : 'OFF'}`;
+      collisionBtn.classList.toggle('active', collisionsEnabled);
+      if (collisionsEnabled) reClampAllCharacters();
+      vrToolbar?.markDirty();
+    }
+
+    function computeRawBounds(root, excludeVsplat = true) {
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3();
+      const tmp = new THREE.Box3();
+      let has = false;
+
+      root.traverse((node) => {
+        if (node instanceof SplatMesh) {
+          if (!node.userData.cachedBox) {
+            try {
+              const b = node.getBoundingBox(true);
+              if (b && !b.isEmpty()) node.userData.cachedBox = b;
+            } catch {}
+          }
+          if (node.userData.cachedBox) {
+            tmp.copy(node.userData.cachedBox).applyMatrix4(node.matrixWorld);
+            box.union(tmp);
+            has = true;
+          }
+        } else if ((node.isMesh || node.isPoints) && node.geometry && (!excludeVsplat || !node.userData.isVsplat)) {
+          if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+          if (node.geometry.boundingBox && !node.geometry.boundingBox.isEmpty()) {
+            tmp.copy(node.geometry.boundingBox).applyMatrix4(node.matrixWorld);
+            box.union(tmp);
+            has = true;
+          }
+        }
+      });
+
+      if (!has || box.isEmpty()) {
+        const p = root.getWorldPosition(new THREE.Vector3());
+        box.set(new THREE.Vector3(p.x - 0.35, p.y, p.z - 0.35), new THREE.Vector3(p.x + 0.35, p.y + 1.7, p.z + 0.35));
+      }
+      return box;
+    }
+
+    function getItemWorldBox(item, outBox = new THREE.Box3()) {
+      if (item.type === 'VSPLAT') {
+        const p = item.object.position;
+        const s = item.object.scale.x;
+        const r = 0.38 * s;
+        const h = 1.72 * s;
+        outBox.min.set(p.x - r, p.y, p.z - r);
+        outBox.max.set(p.x + r, p.y + h, p.z + r);
+        return outBox;
+      }
+      return outBox.copy(computeRawBounds(item.object, false));
+    }
+
+    // Wrap object inside a centered pivot so position (0,0,0) = floor center
+    function normalizeAndPivot(rawObj, isEnvironment) {
+      const wrapper = new THREE.Group();
+      wrapper.add(rawObj);
+      wrapper.updateMatrixWorld(true);
+
+      let box = computeRawBounds(rawObj, true);
+      let size = box.getSize(new THREE.Vector3());
+      let center = box.getCenter(new THREE.Vector3());
+
+      let autoScale = 1;
+      if (isEnvironment) {
+        const span = Math.max(size.x, size.z, 0.001);
+        if (span < 6.0 || span > 45.0) {
+          autoScale = 14.0 / span;
+        }
+      } else {
+        const h = Math.max(size.y, 0.001);
+        if (h < 0.45 || h > 3.2) {
+          autoScale = 1.70 / h;
+        }
+      }
+
+      rawObj.scale.multiplyScalar(autoScale);
+      wrapper.updateMatrixWorld(true);
+      box = computeRawBounds(rawObj, true);
+      center = box.getCenter(new THREE.Vector3());
+
+      // Shift inner child so wrapper's origin is at X/Z center & Y bottom (floor = 0)
+      rawObj.position.x -= center.x;
+      rawObj.position.z -= center.z;
+      rawObj.position.y -= box.min.y;
+      wrapper.updateMatrixWorld(true);
+      return wrapper;
+    }
+
+    function rebuildSceneCollision() {
+      const envItems = sceneItems.filter((it) => !it.isCharacter);
+      if (envItems.length === 0) {
+        sceneBounds.set(new THREE.Vector3(-7, 0, -7), new THREE.Vector3(7, 4.5, 7));
+        collisionGrid.active = false;
+        return;
+      }
+
+      const b = new THREE.Box3();
+      for (const env of envItems) {
+        b.union(computeRawBounds(env.object, true));
+      }
+      if (b.isEmpty()) {
+        sceneBounds.set(new THREE.Vector3(-7, 0, -7), new THREE.Vector3(7, 4.5, 7));
+        collisionGrid.active = false;
+        return;
+      }
+      sceneBounds.copy(b);
+
+      const minX = b.min.x, maxX = b.max.x;
+      const minZ = b.min.z, maxZ = b.max.z;
+      const spanX = Math.max(0.5, maxX - minX);
+      const spanZ = Math.max(0.5, maxZ - minZ);
+
+      collisionGrid.minX = minX;
+      collisionGrid.maxX = maxX;
+      collisionGrid.minZ = minZ;
+      collisionGrid.maxZ = maxZ;
+
+      const floorArr = collisionGrid.floorY;
+      const wallHits = new Uint16Array(GRID_N * GRID_N);
+      const cellCounts = new Uint16Array(GRID_N * GRID_N);
+      floorArr.fill(Infinity);
+
+      const pt = new THREE.Vector3();
+      for (const env of envItems) {
+        env.object.updateMatrixWorld(true);
+        env.object.traverse((node) => {
+          if (node instanceof SplatMesh && node.packedSplats) {
+            const packed = node.packedSplats;
+            const n = packed.numSplats || 0;
+            if (n === 0 || typeof packed.getSplat !== 'function') return;
+            const step = Math.max(1, Math.floor(n / 45000));
+            const mat = node.matrixWorld;
+            for (let i = 0; i < n; i += step) {
+              const s = packed.getSplat(i);
+              if (!s || (s.opacity !== undefined && s.opacity < 0.25)) continue;
+              pt.copy(s.center).applyMatrix4(mat);
+              const gx = Math.min(GRID_N - 1, Math.max(0, Math.floor(((pt.x - minX) / spanX) * GRID_N)));
+              const gz = Math.min(GRID_N - 1, Math.max(0, Math.floor(((pt.z - minZ) / spanZ) * GRID_N)));
+              const idx = gz * GRID_N + gx;
+              cellCounts[idx]++;
+              if (pt.y < floorArr[idx] && pt.y >= b.min.y - 0.1) {
+                floorArr[idx] = pt.y;
+              }
+            }
+          } else if (node.isMesh && node.geometry?.attributes?.position) {
+            const pos = node.geometry.attributes.position;
+            const step = Math.max(1, Math.floor(pos.count / 25000));
+            const mat = node.matrixWorld;
+            for (let i = 0; i < pos.count; i += step) {
+              pt.fromBufferAttribute(pos, i).applyMatrix4(mat);
+              const gx = Math.min(GRID_N - 1, Math.max(0, Math.floor(((pt.x - minX) / spanX) * GRID_N)));
+              const gz = Math.min(GRID_N - 1, Math.max(0, Math.floor(((pt.z - minZ) / spanZ) * GRID_N)));
+              const idx = gz * GRID_N + gx;
+              cellCounts[idx]++;
+              if (pt.y < floorArr[idx]) floorArr[idx] = pt.y;
+            }
+          }
+        });
+      }
+
+      // Pass 2: detect torso-height obstacle cells relative to local floor
+      for (let i = 0; i < GRID_N * GRID_N; i++) {
+        if (!Number.isFinite(floorArr[i])) floorArr[i] = b.min.y;
+      }
+
+      for (const env of envItems) {
+        env.object.traverse((node) => {
+          if (node instanceof SplatMesh && node.packedSplats) {
+            const packed = node.packedSplats;
+            const n = packed.numSplats || 0;
+            if (n === 0 || typeof packed.getSplat !== 'function') return;
+            const step = Math.max(1, Math.floor(n / 45000));
+            const mat = node.matrixWorld;
+            for (let i = 0; i < n; i += step) {
+              const s = packed.getSplat(i);
+              if (!s || (s.opacity !== undefined && s.opacity < 0.35)) continue;
+              pt.copy(s.center).applyMatrix4(mat);
+              const gx = Math.min(GRID_N - 1, Math.max(0, Math.floor(((pt.x - minX) / spanX) * GRID_N)));
+              const gz = Math.min(GRID_N - 1, Math.max(0, Math.floor(((pt.z - minZ) / spanZ) * GRID_N)));
+              const idx = gz * GRID_N + gx;
+              const fy = floorArr[idx];
+              if (pt.y > fy + 0.42 && pt.y < fy + 1.55) {
+                wallHits[idx]++;
+              }
+            }
+          }
+        });
+      }
+
+      for (let i = 0; i < GRID_N * GRID_N; i++) {
+        collisionGrid.blocked[i] = wallHits[i] >= 5 ? 1 : 0;
+      }
+      // Always keep immediate center cell open as a safe fallback spawn
+      const cIdx = Math.floor(GRID_N / 2) * GRID_N + Math.floor(GRID_N / 2);
+      collisionGrid.blocked[cIdx] = 0;
+      collisionGrid.active = true;
+    }
+
+    function cellAt(x, z) {
+      const spanX = Math.max(0.5, collisionGrid.maxX - collisionGrid.minX);
+      const spanZ = Math.max(0.5, collisionGrid.maxZ - collisionGrid.minZ);
+      const gx = Math.min(GRID_N - 1, Math.max(0, Math.floor(((x - collisionGrid.minX) / spanX) * GRID_N)));
+      const gz = Math.min(GRID_N - 1, Math.max(0, Math.floor(((z - collisionGrid.minZ) / spanZ) * GRID_N)));
+      return { gx, gz, idx: gz * GRID_N + gx };
+    }
+
+    function clampAndMoveItem(item, desiredPos, snapFloor = true) {
+      const box = getItemWorldBox(item);
+      const size = box.getSize(new THREE.Vector3());
+      const margin = Math.max(0.32, Math.min(1.0, Math.max(size.x, size.z) * 0.45));
+      const charH = Math.min(size.y, 2.5);
+
+      const minX = sceneBounds.min.x + margin;
+      const maxX = Math.max(minX, sceneBounds.max.x - margin);
+      const minZ = sceneBounds.min.z + margin;
+      const maxZ = Math.max(minZ, sceneBounds.max.z - margin);
+
+      let nx = THREE.MathUtils.clamp(desiredPos.x, minX, maxX);
+      let nz = THREE.MathUtils.clamp(desiredPos.z, minZ, maxZ);
+      let ny = desiredPos.y;
+
+      if (collisionsEnabled && collisionGrid.active) {
+        const cur = item.object.position;
+        const cTarget = cellAt(nx, nz);
+        if (collisionGrid.blocked[cTarget.idx]) {
+          // Wall-slide: test moving X-only or Z-only
+          const cxOnly = cellAt(nx, THREE.MathUtils.clamp(cur.z, minZ, maxZ));
+          const czOnly = cellAt(THREE.MathUtils.clamp(cur.x, minX, maxX), nz);
+          if (!collisionGrid.blocked[cxOnly.idx]) {
+            nz = THREE.MathUtils.clamp(cur.z, minZ, maxZ);
+          } else if (!collisionGrid.blocked[czOnly.idx]) {
+            nx = THREE.MathUtils.clamp(cur.x, minX, maxX);
+          } else {
+            nx = THREE.MathUtils.clamp(cur.x, minX, maxX);
+            nz = THREE.MathUtils.clamp(cur.z, minZ, maxZ);
+          }
+        }
+        const finalCell = cellAt(nx, nz);
+        const floorY = collisionGrid.floorY[finalCell.idx];
+        const maxY = Math.max(floorY, sceneBounds.max.y - charH);
+        if (snapFloor) {
+          ny = THREE.MathUtils.clamp(Math.max(floorY, desiredPos.y), floorY, maxY);
+          // Gently keep feet near floor unless user intentionally lifted up
+          if (Math.abs(desiredPos.y - floorY) < 0.35) ny = floorY;
+        } else {
+          ny = THREE.MathUtils.clamp(ny, floorY, maxY);
+        }
+      } else {
+        const maxY = Math.max(sceneBounds.min.y, sceneBounds.max.y - charH);
+        ny = THREE.MathUtils.clamp(ny, sceneBounds.min.y, maxY);
+      }
+
+      item.object.position.set(nx, ny, nz);
+      return item.object.position;
+    }
+
+    function findSpawnSpotNearCenter(indexOffset = 0) {
+      const center = sceneBounds.getCenter(new THREE.Vector3());
+      const baseX = center.x;
+      const baseZ = center.z;
+      const candidates = [
+        [0, 0], [1.1, 0], [-1.1, 0], [0, 1.1], [0, -1.1],
+        [1.1, 1.1], [-1.1, 1.1], [1.1, -1.1], [-1.1, -1.1]
+      ];
+      const start = indexOffset % candidates.length;
+      for (let k = 0; k < candidates.length; k++) {
+        const [ox, oz] = candidates[(start + k) % candidates.length];
+        const x = THREE.MathUtils.clamp(baseX + ox, sceneBounds.min.x + 0.5, sceneBounds.max.x - 0.5);
+        const z = THREE.MathUtils.clamp(baseZ + oz, sceneBounds.min.z + 0.5, sceneBounds.max.z - 0.5);
+        if (!collisionGrid.active || !collisionGrid.blocked[cellAt(x, z).idx]) {
+          const y = collisionGrid.active ? collisionGrid.floorY[cellAt(x, z).idx] : sceneBounds.min.y;
+          return new THREE.Vector3(x, y, z);
+        }
+      }
+      return new THREE.Vector3(baseX, sceneBounds.min.y, baseZ);
+    }
+
+    function reClampAllCharacters() {
+      for (const item of sceneItems) {
+        if (item.isCharacter) {
+          clampAndMoveItem(item, item.object.position, true);
+        }
+      }
+      syncInspectorInputs();
+    }
+
+    // ------------------------------------------------------------------
+    // Lazy Loaders & Scene Items Registry
+    // ------------------------------------------------------------------
+    let envPrepared = false;
+    let gltfLoader = null;
+    let meshPlyLoader = null;
+    let fbxLoader = null;
+    let appendMode = false;
+    let nextFilePickAdds = false;
+    let nextId = 1;
+    let gizmoMode = 'off';
+
+    const sceneItems = [];
+    let selectedItem = null;
+
+    async function ensureEnvironmentForMesh() {
+      if (envPrepared) return;
+      envPrepared = true;
+      try {
+        const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js');
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
+      } catch {}
+    }
+
+    function getGLTFLoader() {
+      if (!gltfLoader) {
+        gltfLoader = new GLTFLoader();
+        const draco = new DRACOLoader();
+        draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/draco/gltf/');
+        gltfLoader.setDRACOLoader(draco);
+        gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+        try {
+          const ktx2 = new KTX2Loader()
+            .setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/basis/')
+            .detectSupport(renderer);
+          gltfLoader.setKTX2Loader(ktx2);
+        } catch {}
+      }
+      return gltfLoader;
+    }
+
+    async function getFBXLoader() {
+      if (!fbxLoader) {
+        const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
+        fbxLoader = new FBXLoader();
+      }
+      return fbxLoader;
+    }
+
+    function disposeObject(root) {
+      root.traverse((obj) => {
+        if (typeof obj.dispose === 'function' && obj !== root) {
+          try { obj.dispose(); } catch {}
+        }
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (!m) continue;
+            for (const v of Object.values(m)) {
+              if (v && v.isTexture) v.dispose();
+            }
+            m.dispose();
+          }
+        }
+      });
+    }
+
+    function updateInfoBadge() {
+      let splats = 0, tris = 0;
+      for (const item of sceneItems) {
+        splats += item.splats;
+        tris += item.tris;
+      }
+      const parts = [];
+      if (splats > 0) parts.push(`${splats >= 1e6 ? (splats / 1e6).toFixed(2) + 'M' : splats.toLocaleString()} splats`);
+      if (tris > 0) parts.push(`${Math.round(tris).toLocaleString()} tris`);
+      if (parts.length === 0 && sceneItems.length > 0) parts.push(`${sceneItems.length} obj`);
+      infoBadge.textContent = parts.length ? parts.join(' | ') : 'Empty';
+    }
+
+    function countStats(obj) {
+      let splats = 0, tris = 0;
+      obj.traverse((node) => {
+        if (node instanceof SplatMesh) {
+          splats += node.numSplats || 0;
+        } else if (node.isMesh && node.geometry) {
+          const geo = node.geometry;
+          tris += geo.index ? geo.index.count / 3 : (geo.attributes.position?.count || 0) / 3;
+        } else if (node.isPoints && node.geometry?.attributes?.position) {
+          splats += node.geometry.attributes.position.count;
+        }
+      });
+      return { splats, tris };
+    }
+
+    function frameObject(root = contentRoot) {
+      if (sceneItems.length === 0) return;
+      const box = computeRawBounds(root, false);
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const radius = Math.max(size.length() * 0.5, 0.25);
+
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const dist = (radius / Math.sin(fovRad / 2)) * 0.85;
+
+      controls.target.copy(center);
+      camera.position.copy(center).add(new THREE.Vector3(0, size.y * 0.15, dist));
+      camera.near = Math.max(0.02, dist * 0.002);
+      camera.far = Math.max(1000, dist * 35);
+      camera.updateProjectionMatrix();
+      controls.update();
+    }
+
+    // Time Scale Controls (Selected vs All Scene)
+    function getEffectiveTimeScale(item) {
+      if (!item.playing) return 0;
+      return timeScope === 'all' ? globalTimeScale : item.timeScale;
+    }
+
+    function setTimeScale(val) {
+      const clamped = Math.round(THREE.MathUtils.clamp(val, -2.0, 2.0) * 100) / 100;
+      if (timeScope === 'all') {
+        globalTimeScale = clamped;
+        for (const it of sceneItems) it.playing = clamped !== 0;
+      } else if (selectedItem) {
+        selectedItem.timeScale = clamped;
+        selectedItem.playing = clamped !== 0;
+      }
+      syncSpeedUI();
+      vrToolbar?.markDirty();
+    }
+
+    function syncSpeedUI() {
+      const cur = timeScope === 'all'
+        ? globalTimeScale
+        : (selectedItem ? selectedItem.timeScale : 1.0);
+      speedSlider.value = cur;
+      speedVal.textContent = cur === 0 ? 'FROZEN' : `${cur.toFixed(2)}x`;
+      if (selectedItem) {
+        playPauseBtn.textContent = getEffectiveTimeScale(selectedItem) === 0 ? 'Play' : 'Pause';
+      }
+    }
+
+    speedSlider.oninput = () => setTimeScale(parseFloat(speedSlider.value));
+
+    // Scene Outliner & Inspector UI
+    function setGizmoMode(mode) {
+      gizmoMode = mode;
+      document.querySelectorAll('.gizmo-row button').forEach((b) => {
+        b.classList.toggle('active', b.dataset.gizmo === mode);
+      });
+      if (mode === 'off' || !selectedItem) {
+        transformControls.detach();
+        gizmoHelper.visible = false;
+      } else {
+        transformControls.setMode(mode);
+        transformControls.attach(selectedItem.object);
+        gizmoHelper.visible = !renderer.xr.isPresenting;
+      }
+    }
+
+    document.querySelectorAll('.gizmo-row button').forEach((btn) => {
+      btn.onclick = () => setGizmoMode(btn.dataset.gizmo);
+    });
+
+    function syncInspectorInputs() {
+      if (!selectedItem) return;
+      const o = selectedItem.object;
+      posX.value = o.position.x.toFixed(2);
+      posY.value = o.position.y.toFixed(2);
+      posZ.value = o.position.z.toFixed(2);
+      rotY.value = Math.round(THREE.MathUtils.radToDeg(o.rotation.y));
+      rotX.value = Math.round(THREE.MathUtils.radToDeg(o.rotation.x));
+      scaleU.value = o.scale.x.toFixed(2);
+    }
+
+    function bindTransformInput(el, fn) {
+      el.addEventListener('input', () => {
+        if (!selectedItem) return;
+        const v = parseFloat(el.value);
+        if (!Number.isFinite(v)) return;
+        fn(selectedItem.object, v);
+        if (selectedItem.isCharacter) {
+          clampAndMoveItem(selectedItem, selectedItem.object.position, false);
+        } else {
+          rebuildSceneCollision();
+        }
+      });
+    }
+    bindTransformInput(posX, (o, v) => { o.position.x = v; });
+    bindTransformInput(posY, (o, v) => { o.position.y = v; });
+    bindTransformInput(posZ, (o, v) => { o.position.z = v; });
+    bindTransformInput(rotY, (o, v) => { o.rotation.y = THREE.MathUtils.degToRad(v); });
+    bindTransformInput(rotX, (o, v) => { o.rotation.x = THREE.MathUtils.degToRad(v); });
+    bindTransformInput(scaleU, (o, v) => { const s = Math.max(0.01, v); o.scale.setScalar(s); });
+
+    function snapItemToCenter(item) {
+      if (!item) return;
+      if (item.isCharacter) {
+        const spot = findSpawnSpotNearCenter(0);
+        item.object.position.copy(spot);
+      } else {
+        item.object.position.set(0, 0, 0);
+        rebuildSceneCollision();
+      }
+      syncInspectorInputs();
+    }
+
+    centerObjBtn.onclick = () => snapItemToCenter(selectedItem);
+    focusObjBtn.onclick = () => { if (selectedItem) frameObject(selectedItem.object); };
+
+    function playItemClip(item, idx) {
+      const entry = item.clips[idx];
+      if (!entry) return;
+      item.activeClipIdx = idx;
+      item.playing = true;
+      if (item.timeScale === 0) item.timeScale = 1.0;
+
+      if (item.type === 'VSPLAT') {
+        item.object.play(entry.clip);
+      } else if (item.type === 'GLB') {
+        if (!item.mixer) item.mixer = new THREE.AnimationMixer(item.object);
+        item.mixer.stopAllAction();
+        const action = item.mixer.clipAction(entry.clip);
+        action.reset().play();
+        action.paused = false;
+      }
+      renderInspector();
+      vrToolbar?.markDirty();
+    }
+
+    function renderInspector() {
+      if (!selectedItem) {
+        inspectorEl.style.display = 'none';
+        setGizmoMode('off');
+        return;
+      }
+      inspectorEl.style.display = 'flex';
+      selTitleEl.textContent = selectedItem.name;
+      syncInspectorInputs();
+
+      if (gizmoMode !== 'off') {
+        transformControls.attach(selectedItem.object);
+        gizmoHelper.visible = !renderer.xr.isPresenting;
+      }
+
+      if (selectedItem.type === 'VSPLAT' || selectedItem.type === 'GLB') {
+        animBoxEl.style.display = 'flex';
+        const isVSplat = selectedItem.type === 'VSPLAT';
+        animTitleEl.textContent = isVSplat ? 'Viggle Animation' : 'Character Animation';
+        loadAnimBtn.textContent = isVSplat ? '+ Viggle GLB Anim' : '+ Mixamo FBX Anim';
+        loadAnimBtn.onclick = () => (isVSplat ? viggleAnimInput : mixamoAnimInput).click();
+        syncSpeedUI();
+
+        if (selectedItem.clips.length > 0) {
+          clipRowEl.style.display = 'flex';
+          clipSelect.innerHTML = '';
+          selectedItem.clips.forEach((c, idx) => {
+            const opt = document.createElement('option');
+            opt.value = idx;
+            opt.textContent = c.name;
+            if (idx === selectedItem.activeClipIdx) opt.selected = true;
+            clipSelect.appendChild(opt);
+          });
+          playPauseBtn.style.display = 'inline-block';
+        } else {
+          clipRowEl.style.display = 'none';
+          playPauseBtn.style.display = 'none';
+        }
+      } else {
+        animBoxEl.style.display = 'none';
+      }
+    }
+
+    clipSelect.onchange = () => {
+      if (selectedItem) playItemClip(selectedItem, parseInt(clipSelect.value, 10));
+    };
+
+    playPauseBtn.onclick = () => {
+      if (!selectedItem) return;
+      const cur = getEffectiveTimeScale(selectedItem);
+      if (cur === 0) {
+        setTimeScale(1.0);
+      } else {
+        setTimeScale(0);
+      }
+    };
+
+    function selectItem(item) {
+      selectedItem = item;
+      renderScenePanel();
+      renderInspector();
+      vrToolbar?.markDirty();
+    }
+
+    function removeItem(item) {
+      const idx = sceneItems.indexOf(item);
+      if (idx === -1) return;
+      if (selectedItem === item) {
+        transformControls.detach();
+        gizmoHelper.visible = false;
+        selectedItem = null;
+      }
+      contentRoot.remove(item.object);
+      if (typeof item.object.dispose === 'function') {
+        try { item.object.dispose(); } catch {}
+      }
+      disposeObject(item.object);
+      sceneItems.splice(idx, 1);
+
+      if (!item.isCharacter) rebuildSceneCollision();
+      if (!selectedItem && sceneItems.length > 0) selectedItem = sceneItems[sceneItems.length - 1];
+
+      updateInfoBadge();
+      renderScenePanel();
+      renderInspector();
+      vrToolbar?.markDirty();
+      if (sceneItems.length === 0) dropzone.classList.add('empty');
+    }
+
+    function renderScenePanel() {
+      scenePanel.classList.toggle('empty', sceneItems.length === 0);
+      objListEl.innerHTML = '';
+
+      for (const item of sceneItems) {
+        const row = document.createElement('div');
+        row.className = 'obj-item' + (item === selectedItem ? ' selected' : '');
+        row.onclick = () => selectItem(item);
+
+        const tag = document.createElement('span');
+        tag.className = 'obj-tag';
+        tag.textContent = item.type;
+
+        const name = document.createElement('span');
+        name.className = 'obj-name';
+        name.textContent = item.name;
+        name.title = item.name;
+
+        const visBtn = document.createElement('button');
+        visBtn.className = 'icon-btn';
+        visBtn.textContent = item.object.visible ? '👁' : '🚫';
+        visBtn.title = 'Toggle visibility';
+        visBtn.onclick = (e) => {
+          e.stopPropagation();
+          item.object.visible = !item.object.visible;
+          visBtn.textContent = item.object.visible ? '👁' : '🚫';
+        };
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'icon-btn danger';
+        delBtn.textContent = '✕';
+        delBtn.title = 'Remove from scene';
+        delBtn.onclick = (e) => {
+          e.stopPropagation();
+          removeItem(item);
+        };
+
+        row.append(tag, name, visBtn, delBtn);
+        objListEl.appendChild(row);
+      }
+    }
+
+    function clearScene() {
+      transformControls.detach();
+      gizmoHelper.visible = false;
+      selectedItem = null;
+      while (sceneItems.length > 0) {
+        const item = sceneItems.pop();
+        contentRoot.remove(item.object);
+        if (typeof item.object.dispose === 'function') {
+          try { item.object.dispose(); } catch {}
+        }
+        disposeObject(item.object);
+      }
+      rebuildSceneCollision();
+      updateInfoBadge();
+      renderScenePanel();
+      renderInspector();
+      vrToolbar?.markDirty();
+      dropzone.classList.add('empty');
+    }
+
+    // ------------------------------------------------------------------
+    // Mixamo Bone Retargeting + Viggle Animation Loading
+    // ------------------------------------------------------------------
+    const BONE_ALIASES = {
+      pelvis: 'hips', hip: 'hips', root: 'hips',
+      abdomen: 'spine', waist: 'spine',
+      chest: 'spine1', upperchest: 'spine2',
+      collarl: 'leftshoulder', claviclel: 'leftshoulder', lclavicle: 'leftshoulder', shoulderl: 'leftshoulder',
+      collarr: 'rightshoulder', clavicler: 'rightshoulder', rclavicle: 'rightshoulder', shoulderr: 'rightshoulder',
+      upperarml: 'leftarm', lupperarm: 'leftarm', arml: 'leftarm',
+      upperarmr: 'rightarm', rupperarm: 'rightarm', armr: 'rightarm',
+      lowerarml: 'leftforearm', llowerarm: 'leftforearm', forearml: 'leftforearm',
+      lowerarmr: 'rightforearm', llowerarmr: 'rightforearm', rlowerarm: 'rightforearm', forearmr: 'rightforearm',
+      handl: 'lefthand', lhand: 'lefthand',
+      handr: 'righthand', rhand: 'righthand',
+      thighl: 'leftupleg', upperlegl: 'leftupleg', lthigh: 'leftupleg',
+      thighr: 'rightupleg', upperlegr: 'rightupleg', rthigh: 'rightupleg',
+      calfl: 'leftleg', shinl: 'leftleg', lowerlegl: 'leftleg', lcalf: 'leftleg',
+      calfr: 'rightleg', shinr: 'rightleg', lowerlegr: 'rightleg', rcalf: 'rightleg',
+      footl: 'leftfoot', lfoot: 'leftfoot',
+      footr: 'rightfoot', rfoot: 'rightfoot',
+      toel: 'lefttoebase', toebasel: 'lefttoebase',
+      toer: 'righttoebase', toebaser: 'righttoebase'
+    };
+
+    function canonicalBoneKey(rawName) {
+      let s = rawName
+        .replace(/^mixamorig\d*:?/i, '')
+        .replace(/^(armature|character\d*|bip\d*|def|org|mch)[_:\-]?/i, '')
+        .toLowerCase();
+      if (/([._\-])l$/.test(s)) s = 'left' + s.slice(0, -2);
+      else if (/([._\-])r$/.test(s)) s = 'right' + s.slice(0, -2);
+      s = s.replace(/[^a-z0-9]/g, '');
+      return BONE_ALIASES[s] || s;
+    }
+
+    function retargetMixamoClipToGLB(targetRoot, fbxRoot, sourceClip) {
+      const sourceByKey = new Map();
+      fbxRoot.traverse((o) => {
+        if (o.isBone) {
+          const k = canonicalBoneKey(o.name);
+          if (!sourceByKey.has(k)) sourceByKey.set(k, o.name);
+        }
+      });
+
+      const names = {};
+      let targetHipName = null;
+      targetRoot.traverse((o) => {
+        if (o.isBone) {
+          const k = canonicalBoneKey(o.name);
+          const srcName = sourceByKey.get(k);
+          if (srcName) {
+            names[o.name] = srcName;
+            if (!targetHipName && (k === 'hips' || k === 'hip' || k === 'pelvis')) targetHipName = o.name;
+          }
+        }
+      });
+
+      if (Object.keys(names).length === 0) {
+        throw new Error('No matching humanoid bones found between GLB and FBX.');
+      }
+      if (!targetHipName) targetHipName = Object.keys(names)[0];
+
+      const savedPos = targetRoot.position.clone();
+      const savedQuat = targetRoot.quaternion.clone();
+      const savedScale = targetRoot.scale.clone();
+      targetRoot.position.set(0, 0, 0);
+      targetRoot.quaternion.identity();
+      targetRoot.scale.set(1, 1, 1);
+      targetRoot.updateMatrixWorld(true);
+      fbxRoot.updateMatrixWorld(true);
+
+      let retargeted = null;
+      try {
+        retargeted = SkeletonUtils.retargetClip(targetRoot, fbxRoot, sourceClip, {
+          hip: targetHipName,
+          names,
+          preservePosition: false
+        });
+      } catch (e) {
+        console.warn('SkeletonUtils.retargetClip fallback:', e);
+      } finally {
+        targetRoot.position.copy(savedPos);
+        targetRoot.quaternion.copy(savedQuat);
+        targetRoot.scale.copy(savedScale);
+        targetRoot.updateMatrixWorld(true);
+      }
+
+      if (retargeted && retargeted.tracks.length > 0) return retargeted;
+
+      const reverseMap = new Map();
+      for (const [tName, sName] of Object.entries(names)) reverseMap.set(sName, tName);
+      const tracks = [];
+      for (const tr of sourceClip.tracks) {
+        const dotIdx = tr.name.lastIndexOf('.');
+        const bonePart = tr.name.slice(0, dotIdx);
+        const propPart = tr.name.slice(dotIdx);
+        const mapped = reverseMap.get(bonePart) || reverseMap.get(bonePart.split('/').pop());
+        if (!mapped) continue;
+        if (propPart === '.position' && mapped !== targetHipName) continue;
+        const cloned = tr.clone();
+        cloned.name = mapped + propPart;
+        if (propPart === '.position') {
+          for (let i = 0; i < cloned.values.length; i++) cloned.values[i] *= 0.01;
+        }
+        tracks.push(cloned);
+      }
+      if (tracks.length === 0) throw new Error('Failed to remap animation tracks.');
+      return new THREE.AnimationClip(sourceClip.name || 'MixamoAnim', sourceClip.duration, tracks);
+    }
+
+    async function applyMixamoAnimation(file, targetItem) {
+      if (!targetItem || targetItem.type !== 'GLB') {
+        showToast('Select a GLB character first to apply Mixamo animation.', true);
+        return;
+      }
+      loadTimeEl.textContent = `Retargeting ${file.name}...`;
+      const ext = file.name.split('.').pop().toLowerCase();
+      const url = URL.createObjectURL(file);
+      try {
+        let sourceRoot, sourceAnims;
+        if (ext === 'fbx') {
+          const fbx = await (await getFBXLoader()).loadAsync(url);
+          sourceRoot = fbx;
+          sourceAnims = fbx.animations || [];
+        } else {
+          const gltf = await getGLTFLoader().loadAsync(url);
+          sourceRoot = gltf.scene;
+          sourceAnims = gltf.animations || [];
+        }
+        if (!sourceAnims.length) throw new Error('No animation clips found in file.');
+
+        for (const srcClip of sourceAnims) {
+          const clip = retargetMixamoClipToGLB(targetItem.object, sourceRoot, srcClip);
+          const label = sourceAnims.length > 1 ? `${file.name}: ${srcClip.name}` : file.name;
+          targetItem.clips.push({ name: label, clip });
+        }
+        playItemClip(targetItem, targetItem.clips.length - 1);
+        loadTimeEl.textContent = `Applied ${file.name}`;
+        showToast(`Applied Mixamo anim "${file.name}" to ${targetItem.name}`);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    async function applyViggleAnimation(file, targetItem) {
+      if (!targetItem || targetItem.type !== 'VSPLAT') {
+        showToast('Select a VSPLAT character first.', true);
+        return;
+      }
+      loadTimeEl.textContent = `Loading Viggle clip ${file.name}...`;
+      const bytes = await file.arrayBuffer();
+      const clip = await new SplatClipLoader().parseAsync(bytes);
+      targetItem.clips.push({ name: file.name, clip });
+      playItemClip(targetItem, targetItem.clips.length - 1);
+      loadTimeEl.textContent = `Playing ${file.name}`;
+      showToast(`Playing Viggle anim "${file.name}" on ${targetItem.name}`);
+    }
+
+    viggleAnimInput.onchange = async (e) => {
+      const f = e.target.files?.[0];
+      viggleAnimInput.value = '';
+      if (!f) return;
+      try { await applyViggleAnimation(f, selectedItem); }
+      catch (err) { console.error(err); showToast(`Viggle clip failed: ${err.message}`, true); loadTimeEl.textContent = 'Error'; }
+    };
+
+    mixamoAnimInput.onchange = async (e) => {
+      const f = e.target.files?.[0];
+      mixamoAnimInput.value = '';
+      if (!f) return;
+      try { await applyMixamoAnimation(f, selectedItem); }
+      catch (err) { console.error(err); showToast(`Mixamo FBX failed: ${err.message}`, true); loadTimeEl.textContent = 'Error'; }
+    };
+
+    // ------------------------------------------------------------------
+    // Source Loading + Auto-Normalization + Auto-Placement
+    // ------------------------------------------------------------------
+    async function sniffPlyHeader(source) {
+      if (source instanceof File) return await source.slice(0, 2048).text();
+      const res = await fetch(source, { headers: { Range: 'bytes=0-2047' } });
+      return await res.text();
+    }
+
+    async function loadSparkSplat(source, filename, useLod = true) {
+      const isFile = source instanceof File;
+      const opts = isFile
+        ? { fileBytes: await source.arrayBuffer(), fileName: filename, lod: useLod }
+        : { url: source, lod: useLod && !filename.endsWith('.rad'), paged: filename.endsWith('.rad') };
+
+      const splat = new SplatMesh(opts);
+      try {
+        await splat.initialized;
+      } catch (err) {
+        splat.dispose();
+        if (useLod) return await loadSparkSplat(source, filename, false);
+        throw err;
+      }
+      splat.userData.origMaxSh = splat.maxSh ?? 3;
+      splat.recolor.setScalar(parseFloat(expSlider.value));
+      if (renderer.xr.isPresenting) {
+        const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
+        const desired = Math.min(p.maxSh, splat.userData.origMaxSh);
+        if (splat.maxSh !== desired) {
+          splat.maxSh = desired;
+          splat.updateGenerator();
+        }
+      }
+      return splat;
+    }
+
+    async function loadVSplat(source) {
+      const bytes = source instanceof File
+        ? await source.arrayBuffer()
+        : await (await fetch(source)).arrayBuffer();
+      const character = await new VSplatLoader().parseAsync(bytes);
+      character.traverse((n) => { n.userData.isVsplat = true; });
+      return character;
+    }
+
+    async function loadSingleSource(source, filename, isAdding) {
+      const ext = filename.split('.').pop().toLowerCase();
+
+      if (ext === 'fbx' && source instanceof File) {
+        const targetGLB = (selectedItem?.type === 'GLB' ? selectedItem : null) ||
+          [...sceneItems].reverse().find((x) => x.type === 'GLB');
+        if (!targetGLB) throw new Error('Load a GLB character first, then drop the Mixamo FBX animation.');
+        await applyMixamoAnimation(source, targetGLB);
+        return;
+      }
+
+      const isFile = source instanceof File;
+      const t0 = performance.now();
+      let rawObj = null;
+      let itemType = 'SPLAT';
+      let isCharacter = false;
+      let initialClips = [];
+      let mixer = null;
+
+      if (ext === 'spz' || ext === 'splat' || ext === 'ksplat' || ext === 'sog' || ext === 'rad') {
+        rawObj = await loadSparkSplat(source, filename, true);
+        itemType = 'SPLAT';
+      } else if (ext === 'ply') {
+        const header = await sniffPlyHeader(source);
+        const isSplatPly = header.includes('element chunk') ||
+          (header.includes('f_dc_0') && (header.includes('scale_0') || header.includes('opacity')));
+
+        if (isSplatPly) {
+          rawObj = await loadSparkSplat(source, filename, true);
+          itemType = 'SPLAT';
+        } else {
+          await ensureEnvironmentForMesh();
+          meshPlyLoader ||= new PLYLoader();
+          const url = isFile ? URL.createObjectURL(source) : source;
+          try {
+            const geo = await meshPlyLoader.loadAsync(url);
+            const hasColors = geo.hasAttribute('color');
+            if (geo.index) {
+              if (!geo.hasAttribute('normal')) geo.computeVertexNormals();
+              rawObj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: hasColors, roughness: 0.75, metalness: 0.1 }));
+            } else {
+              rawObj = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.02, vertexColors: hasColors }));
+            }
+            itemType = 'PLY';
+          } finally {
+            if (isFile) URL.revokeObjectURL(url);
+          }
+        }
+      } else if (ext === 'glb' || ext === 'gltf') {
+        await ensureEnvironmentForMesh();
+        const url = isFile ? URL.createObjectURL(source) : source;
+        try {
+          const gltf = await getGLTFLoader().loadAsync(url);
+          rawObj = gltf.scene;
+          itemType = 'GLB';
+          isCharacter = true;
+          if (gltf.animations && gltf.animations.length > 0) {
+            mixer = new THREE.AnimationMixer(rawObj);
+            initialClips = gltf.animations.map((c, idx) => ({ name: c.name || `Clip ${idx + 1}`, clip: c }));
+          }
+        } finally {
+          if (isFile) URL.revokeObjectURL(url);
+        }
+      } else if (ext === 'vsplat') {
+        rawObj = await loadVSplat(source);
+        itemType = 'VSPLAT';
+        isCharacter = true;
+      } else {
+        throw new Error(`Unsupported ".${ext}"`);
+      }
+
+      if (rawObj) {
+        // Normalize center & scale (VSPLAT keeps its native origin/1.7m height)
+        const finalObj = (itemType === 'VSPLAT')
+          ? rawObj
+          : normalizeAndPivot(rawObj, !isCharacter);
+
+        contentRoot.add(finalObj);
+        const { splats, tris } = countStats(finalObj);
+        const item = {
+          id: nextId++,
+          name: filename,
+          type: itemType,
+          isCharacter,
+          object: finalObj,
+          mixer,
+          clips: initialClips,
+          activeClipIdx: initialClips.length ? 0 : -1,
+          playing: true,
+          timeScale: 1.0,
+          splats,
+          tris
+        };
+        sceneItems.push(item);
+
+        if (!isCharacter) {
+          rebuildSceneCollision();
+          reClampAllCharacters();
+        } else {
+          const charCount = sceneItems.filter((x) => x.isCharacter).length - 1;
+          const spot = findSpawnSpotNearCenter(charCount);
+          finalObj.position.copy(spot);
+          clampAndMoveItem(item, finalObj.position, true);
+        }
+
+        if (item.type === 'GLB' && item.clips.length > 0) playItemClip(item, 0);
+
+        dropzone.classList.remove('empty');
+        updateInfoBadge();
+        selectItem(item);
+
+        if (sceneItems.length === 1 || !isAdding) frameObject(contentRoot);
+        const ms = Math.round(performance.now() - t0);
+        loadTimeEl.textContent = `${filename} (${ms} ms)`;
+      }
+    }
+
+    async function handleFiles(fileList, forceAppend = false) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      const shouldAppend = forceAppend || appendMode;
+      const onlyFbx = files.every((f) => f.name.toLowerCase().endsWith('.fbx'));
+      if (!shouldAppend && !onlyFbx) clearScene();
+
+      for (const file of files) {
+        loadTimeEl.textContent = `Loading ${file.name}...`;
+        try {
+          await loadSingleSource(file, file.name, shouldAppend || sceneItems.length > 0);
+        } catch (err) {
+          console.error(err);
+          showToast(`Failed ${file.name}: ${err.message}`, true);
+          loadTimeEl.textContent = 'Error';
+        }
+      }
+    }
+
+    async function handleUrl(rawUrl) {
+      const clean = rawUrl.trim();
+      if (!clean) return;
+      const filename = clean.split('?')[0].split('#')[0].split('/').pop() || 'scene.spz';
+      if (!appendMode) clearScene();
+      loadTimeEl.textContent = `Fetching ${filename}...`;
+      try {
+        await loadSingleSource(clean, filename, appendMode && sceneItems.length > 0);
+      } catch (err) {
+        console.error(err);
+        showToast(`Failed URL: ${err.message}`, true);
+        loadTimeEl.textContent = 'Error';
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Connect Floating WebXR Toolbar (toolbar.js)
+    // ------------------------------------------------------------------
+    const vrToolbar = createVRToolbar({
+      scene,
+      renderer,
+      camera,
+      xrRig,
+      getItems: () => sceneItems,
+      getSelected: () => selectedItem,
+      selectItem,
+      cycleSelectedCharacter: (dir) => {
+        if (!sceneItems.length) return;
+        const idx = Math.max(0, sceneItems.indexOf(selectedItem));
+        const next = (idx + dir + sceneItems.length) % sceneItems.length;
+        selectItem(sceneItems[next]);
+      },
+      cycleSelectedClip: (dir) => {
+        if (!selectedItem || selectedItem.clips.length === 0) return;
+        const n = selectedItem.clips.length;
+        const next = (selectedItem.activeClipIdx + dir + n) % n;
+        playItemClip(selectedItem, next);
+      },
+      triggerAddAnimForSelected: () => {
+        if (!selectedItem) return;
+        if (selectedItem.type === 'VSPLAT') viggleAnimInput.click();
+        else if (selectedItem.type === 'GLB') mixamoAnimInput.click();
+        else showToast('Select a VSPLAT or GLB character first', true);
+      },
+      getTimeScope: () => timeScope,
+      setTimeScope: (s) => {
+        timeScope = s === 'all' ? 'all' : 'selected';
+        syncSpeedUI();
+        vrToolbar.markDirty();
+      },
+      getActiveTimeScale: () => {
+        if (timeScope === 'all') return globalTimeScale;
+        return selectedItem ? getEffectiveTimeScale(selectedItem) : 1.0;
+      },
+      setTimeScale,
+      isCollisionsEnabled: () => collisionsEnabled,
+      setCollisionsEnabled,
+      clampAndMoveItem,
+      snapItemToCenter,
+      getItemWorldBox,
+      getSceneBounds: () => sceneBounds,
+      syncInspectorInputs,
+      exitVR: async () => {
+        const s = renderer.xr.getSession();
+        if (s) await s.end();
+      }
+    });
+
+    // UI Events
+    openBtn.onclick = () => { nextFilePickAdds = false; fileInput.click(); };
+    dropOpenBtn.onclick = () => { nextFilePickAdds = false; fileInput.click(); };
+    addBtn.onclick = () => { nextFilePickAdds = true; fileInput.click(); };
+    addPanelBtn.onclick = () => { nextFilePickAdds = true; fileInput.click(); };
+
+    fileInput.onchange = (e) => {
+      handleFiles(e.target.files, nextFilePickAdds);
+      nextFilePickAdds = false;
+      fileInput.value = '';
+    };
+
+    appendBtn.onclick = () => {
+      appendMode = !appendMode;
+      appendBtn.textContent = `Append: ${appendMode ? 'ON' : 'OFF'}`;
+      appendBtn.classList.toggle('active', appendMode);
+    };
+
+    loadUrlBtn.onclick = () => handleUrl(urlInput.value);
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') handleUrl(urlInput.value);
+    });
+
+    flipBtn.onclick = () => {
+      const target = selectedItem ? selectedItem.object : contentRoot;
+      target.rotation.x = Math.abs(target.rotation.x) < 0.01 ? Math.PI : 0;
+      if (!selectedItem || !selectedItem.isCharacter) {
+        rebuildSceneCollision();
+        reClampAllCharacters();
+      }
+      syncInspectorInputs();
+      frameObject(selectedItem ? selectedItem.object : contentRoot);
+    };
+    frameBtn.onclick = () => frameObject(contentRoot);
+    clearBtn.onclick = clearScene;
+    dprSelect.onchange = applyDPR;
+
+    let dragDepth = 0;
+    window.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragDepth++;
+      dropzone.classList.add('dragging');
+    });
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropzone.classList.remove('dragging');
+    });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dropzone.classList.remove('dragging');
+      if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files, false);
+    });
+
+    const keys = new Set();
+    window.addEventListener('keydown', (e) => {
+      if (document.activeElement?.tagName === 'INPUT') return;
+      const k = e.key.toLowerCase();
+      keys.add(k);
+      if (k === 'f') frameObject(contentRoot);
+      if (k === 'x') flipBtn.click();
+      if (k === 'h') {
+        hud.classList.toggle('hidden');
+        scenePanel.classList.toggle('hidden');
+      }
+      if (k === 'g') setGizmoMode('translate');
+      if (k === 't') setGizmoMode('rotate');
+      if (k === 'y') setGizmoMode('scale');
+      if (k === 'escape') setGizmoMode('off');
+    });
+    window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+
+    window.addEventListener('resize', () => {
+      if (renderer.xr.isPresenting) return;
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      applyDPR();
+    });
+
+    // Render Loop
+    const moveVec = new THREE.Vector3();
+    const forward = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    let lastTime = performance.now();
+    let fpsFrames = 0;
+    let fpsTimer = lastTime;
+
+    renderer.setAnimationLoop((now, xrFrame) => {
+      const dt = Math.min((now - lastTime) * 0.001, 0.1);
+      lastTime = now;
+      const inXR = renderer.xr.isPresenting;
+
+      if (inXR) {
+        vrToolbar.update(dt, xrFrame);
+      } else {
+        if (keys.size > 0) {
+          const speed = (keys.has('shift') ? 6 : 2) * dt;
+          camera.getWorldDirection(forward);
+          right.crossVectors(forward, camera.up).normalize();
+          moveVec.set(0, 0, 0);
+
+          if (keys.has('w')) moveVec.add(forward);
+          if (keys.has('s')) moveVec.sub(forward);
+          if (keys.has('d')) moveVec.add(right);
+          if (keys.has('a')) moveVec.sub(right);
+          if (keys.has('e')) moveVec.y += 1;
+          if (keys.has('q')) moveVec.y -= 1;
+
+          if (moveVec.lengthSq() > 0) {
+            moveVec.normalize().multiplyScalar(speed);
+            camera.position.add(moveVec);
+            controls.target.add(moveVec);
+          }
+        }
+        controls.update();
+      }
+
+      // Advance GLB & VSPLAT animations respecting Freeze / Slow-Mo / Reverse
+      for (let i = 0; i < sceneItems.length; i++) {
+        const item = sceneItems[i];
+        if (!item.object.visible) continue;
+        const scale = getEffectiveTimeScale(item);
+
+        if (item.mixer) {
+          item.mixer.timeScale = scale;
+          item.mixer.update(dt);
+        } else if (item.type === 'VSPLAT' && item.clips.length > 0 && typeof item.object.update === 'function') {
+          if (scale < 0) {
+            const dur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
+            if (typeof item.object.time === 'number' && dur > 0) {
+              let t = item.object.time + dt * scale;
+              while (t < 0) t += dur;
+              item.object.time = t;
+              item.object.update(0);
+            } else {
+              item.object.update(dt * scale);
+            }
+          } else if (scale > 0) {
+            item.object.update(dt * scale);
+          }
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      if (!inXR) {
+        fpsFrames++;
+        if (now - fpsTimer >= 500) {
+          fpsBadge.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsTimer))} FPS`;
+          fpsFrames = 0;
+          fpsTimer = now;
+        }
+      }
+    });
+
+    const srcParam = new URLSearchParams(location.search).get('src');
+    if (srcParam) handleUrl(srcParam);
+  </script>
+</body>
+</html>

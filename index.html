@@ -1063,6 +1063,11 @@
       camera.far = 600;
       camera.updateProjectionMatrix();
       applyVRSettings();
+      if (!visuals.isEnabled()) {
+        visuals.setEnabled(true);
+        realismBtn.textContent = 'Realism: ON';
+        realismBtn.classList.add('active');
+      }
 
       const spanZ = Math.max(2.0, sceneBounds.max.z - sceneBounds.min.z);
       xrRig.position.set(0, 0, Math.min(2.8, Math.max(1.2, spanZ * 0.26)));

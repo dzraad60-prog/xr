@@ -51,7 +51,7 @@
       justify-content: space-between;
       gap: 6px;
       pointer-events: none;
-      z-index: 10;
+      z-index: 20;
       transition: opacity 0.15s ease;
     }
     #hud.hidden, #scenePanel.hidden { opacity: 0; pointer-events: none !important; }
@@ -146,10 +146,10 @@
 
     #scenePanel {
       position: fixed;
-      top: 58px;
+      top: 64px;
       left: 10px;
       width: 292px;
-      max-height: calc(100vh - 110px);
+      max-height: calc(100vh - 116px);
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -165,7 +165,7 @@
 
     #showScenePanelBtn {
       position: fixed;
-      top: 58px;
+      top: 64px;
       left: 10px;
       z-index: 12;
       display: none;
@@ -300,6 +300,7 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 4px 6px;
+      font-variant-numeric: tabular-nums;
     }
     .audio-name {
       flex: 1;
@@ -334,7 +335,7 @@
       align-items: center;
       justify-content: center;
       pointer-events: none;
-      z-index: 20;
+      z-index: 25;
     }
     #dropzone.empty { pointer-events: auto; }
     #dropzone .card {
@@ -557,6 +558,7 @@
         </div>
         <div id="audioMetaRow" class="audio-meta" style="display:none;">
           <span id="audioNameEl" class="audio-name">No audio</span>
+          <span id="audioTimeEl">0:00</span>
         </div>
         <div id="lipMeterWrap" class="lip-meter-wrap" style="display:none;">
           <div id="lipMeterFill" class="lip-meter-fill"></div>
@@ -572,13 +574,13 @@
       <div class="formats">
         <span>.spz</span><span>.ply</span><span>.glb</span><span>.vsplat</span><span>.fbx</span><span>.splat</span><span>.mp3</span>
       </div>
-      <p>Classify Objects/Characters/Scenes, full IK (hands/elbows/knees/feet), hand physics, & full-length MP3 lip-sync.</p>
+      <p>Classify Objects/Characters/Scenes, realistic hand & character physics, full IK, & full-length MP3 lip-sync.</p>
       <button id="dropOpenBtn" class="primary">Choose File(s)</button>
     </div>
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk, 2-Pinch Pull Walk &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
   </div>
 
@@ -599,6 +601,7 @@
     import { createVRToolbar } from './toolbar.js';
     import { createIKManager } from './ik.js';
     import { createHandsSystem } from './hands.js';
+    import { applySplatEdits } from './splatedit.js';
 
     const canvas = document.getElementById('canvas');
     const fileInput = document.getElementById('fileInput');
@@ -632,6 +635,7 @@
     const clearAudioBtn = document.getElementById('clearAudioBtn');
     const audioMetaRow = document.getElementById('audioMetaRow');
     const audioNameEl = document.getElementById('audioNameEl');
+    const audioTimeEl = document.getElementById('audioTimeEl');
     const lipMeterWrap = document.getElementById('lipMeterWrap');
     const lipMeterFill = document.getElementById('lipMeterFill');
     const rigHintEl = document.getElementById('rigHintEl');
@@ -678,8 +682,23 @@
       toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
     }
 
+    // Keep #scenePanel dynamically positioned BELOW #hud so VR/AR buttons are NEVER covered!
+    function syncScenePanelTop() {
+      const rect = hud.getBoundingClientRect();
+      const topPx = Math.max(54, Math.ceil(rect.bottom) + 8);
+      scenePanel.style.top = `${topPx}px`;
+      scenePanel.style.maxHeight = `calc(100vh - ${topPx + 48}px)`;
+      showScenePanelBtn.style.top = `${topPx}px`;
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(syncScenePanelTop).observe(hud);
+    }
+    window.addEventListener('resize', syncScenePanelTop);
+    syncScenePanelTop();
+
     let scenePanelCollapsed = false;
     function updateScenePanelVisibility() {
+      syncScenePanelTop();
       const hasItems = sceneItems.length > 0;
       scenePanel.classList.toggle('empty', !hasItems);
       scenePanel.classList.toggle('hidden', scenePanelCollapsed);
@@ -1354,7 +1373,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Web Audio Buffer Player (Plays full MP3 smoothly without 5s resets!)
+    // Web Audio Buffer Player (Plays full MP3 smoothly without looping first 3-5s!)
     // ------------------------------------------------------------------
     let audioCtx = null;
 
@@ -1367,6 +1386,13 @@
         audioCtx.resume().catch(() => {});
       }
       return audioCtx;
+    }
+
+    function formatTimeSec(sec) {
+      const s = Math.max(0, Math.floor(sec || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${r < 10 ? '0' : ''}${r}`;
     }
 
     async function createAudioEntry(fileOrUrl, labelName) {
@@ -1440,7 +1466,7 @@
       if (entry.audioEl) return entry.audioEl.currentTime || 0;
       if (!entry.buffer || !audioCtx) return entry.pausedOffset || 0;
       if (!entry.isPlaying) return entry.pausedOffset;
-      const elapsed = (audioCtx.currentTime - entry.startCtxTime) * entry.playRate;
+      const elapsed = Math.max(0, audioCtx.currentTime - entry.startCtxTime) * entry.playRate;
       const t = entry.offsetAtStart + elapsed;
       return entry.duration > 0 ? ((t % entry.duration) + entry.duration) % entry.duration : 0;
     }
@@ -1469,8 +1495,6 @@
       const src = audioCtx.createBufferSource();
       src.buffer = entry.buffer;
       src.loop = true;
-      src.loopStart = 0;
-      src.loopEnd = entry.buffer.duration;
       src.playbackRate.value = safeRate;
       src.connect(entry.analyser);
       src.start(0, safeOffset);
@@ -1529,19 +1553,6 @@
       }
     }
 
-    function getItemAnimationTime(item) {
-      if (!item) return 0;
-      const activeClip = item.clips[item.activeClipIdx];
-      if (!activeClip) return 0;
-      if (item.mixer) {
-        const action = item.mixer.existingAction(activeClip.clip);
-        if (action) return Math.max(0, action.time);
-      } else if (item.type === 'VSPLAT') {
-        if (typeof item.object.time === 'number') return Math.max(0, item.object.time);
-      }
-      return item.animClock || 0;
-    }
-
     function getActiveAudioForItem(item) {
       if (!item) return null;
       const clipEntry = item.clips[item.activeClipIdx];
@@ -1562,35 +1573,24 @@
       }
     }
 
-    function syncItemAudioPlayback(item, forceResyncToAnim = false) {
+    function syncItemAudioPlayback(item, restartFromZero = false) {
       const activeAudio = getActiveAudioForItem(item);
       stopItemAudio(item, activeAudio);
       if (!activeAudio) return;
 
       const scale = getEffectiveTimeScale(item);
-      if (!item.object.visible || scale === 0 || activeAudio.muted || activeAudio.userPaused) {
+      if (!item.object.visible || scale <= 0 || activeAudio.muted || activeAudio.userPaused) {
         pauseAudioEntry(activeAudio);
         return;
       }
 
-      if (scale > 0) {
-        const hasClip = item.clips.length > 0 && item.activeClipIdx >= 0 && item.clips[item.activeClipIdx]?.audio === activeAudio;
-        const dur = activeAudio.duration || activeAudio.audioEl?.duration || 0;
-
-        if (forceResyncToAnim) {
-          const startAt = hasClip
-            ? (dur > 0 ? (getItemAnimationTime(item) % dur) : 0)
-            : (activeAudio.pausedOffset || 0);
-          startAudioAtOffset(activeAudio, startAt, scale);
-        } else if (!activeAudio.isPlaying) {
-          // Resume smoothly from wherever it paused without looping back to clip start
-          startAudioAtOffset(activeAudio, activeAudio.pausedOffset || 0, scale);
-        } else if (Math.abs(activeAudio.playRate - scale) > 0.01) {
-          // Adjust playback rate seamlessly without restarting the buffer
-          setAudioRateSmoothly(activeAudio, scale);
-        }
-      } else {
-        pauseAudioEntry(activeAudio);
+      if (restartFromZero) {
+        activeAudio.pausedOffset = 0;
+        startAudioAtOffset(activeAudio, 0, scale);
+      } else if (!activeAudio.isPlaying) {
+        startAudioAtOffset(activeAudio, activeAudio.pausedOffset || 0, scale);
+      } else if (Math.abs(activeAudio.playRate - scale) > 0.01) {
+        setAudioRateSmoothly(activeAudio, scale);
       }
     }
 
@@ -1654,17 +1654,16 @@
         if (activeClip.audio) disposeAudioEntry(activeClip.audio);
         activeClip.audio = entry;
         activeClip.audio.userPaused = false;
-        const animT = getItemAnimationTime(selectedItem);
-        const startAt = entry.duration > 0 ? (animT % entry.duration) : 0;
-        entry.pausedOffset = startAt;
+        entry.pausedOffset = 0;
         if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
-          startAudioAtOffset(entry, startAt, getEffectiveTimeScale(selectedItem));
+          startAudioAtOffset(entry, 0, getEffectiveTimeScale(selectedItem));
         }
-        showToast(`Synced "${file.name}" (${entry.duration.toFixed(1)}s) to "${activeClip.name}"`);
+        showToast(`Bound "${file.name}" (${entry.duration.toFixed(1)}s) to "${activeClip.name}"`);
       } else {
         if (selectedItem.standaloneAudio) disposeAudioEntry(selectedItem.standaloneAudio);
         selectedItem.standaloneAudio = entry;
         selectedItem.standaloneAudio.userPaused = false;
+        entry.pausedOffset = 0;
         if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
           startAudioAtOffset(entry, 0, getEffectiveTimeScale(selectedItem));
         }
@@ -1740,6 +1739,7 @@
       getItems: () => sceneItems,
       getSelected: () => selectedItem,
       getFloorYAt,
+      clampAndMoveItem,
       getViewerWorldPos: () => {
         if (renderer.xr.isPresenting) {
           return xrHeadWorldPos;
@@ -1953,12 +1953,12 @@
         globalTimeScale = clamped;
         for (const it of sceneItems) {
           it.playing = clamped !== 0;
-          syncItemAudioPlayback(it);
+          syncItemAudioPlayback(it, false);
         }
       } else if (selectedItem) {
         selectedItem.timeScale = clamped;
         selectedItem.playing = clamped !== 0;
-        syncItemAudioPlayback(selectedItem);
+        syncItemAudioPlayback(selectedItem, false);
       }
       syncSpeedUI();
       vrToolbar?.markDirty();
@@ -2121,7 +2121,9 @@
           playAudioBtn.style.display = 'inline-block';
           clearAudioBtn.style.display = 'inline-block';
           playAudioBtn.textContent = activeAudio.isPlaying ? '⏸' : '▶';
-          audioNameEl.textContent = `${activeAudio.name}${activeAudio.duration ? ' (' + activeAudio.duration.toFixed(1) + 's)' : ''}`;
+          audioNameEl.textContent = activeAudio.name;
+          const dur = activeAudio.duration || activeAudio.audioEl?.duration || 0;
+          audioTimeEl.textContent = `${formatTimeSec(getAudioPlaybackTime(activeAudio))}/${formatTimeSec(dur)}`;
         } else {
           audioMetaRow.style.display = 'none';
           lipMeterWrap.style.display = 'none';
@@ -2211,7 +2213,7 @@
           e.stopPropagation();
           item.object.visible = !item.object.visible;
           visBtn.textContent = item.object.visible ? '👁' : '🚫';
-          syncItemAudioPlayback(item);
+          syncItemAudioPlayback(item, false);
         };
 
         const delBtn = document.createElement('button');
@@ -2428,7 +2430,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + Smart Classification Default
+    // Source Loading + splatedit.js + Smart Classification Default
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2499,11 +2501,16 @@
       let classification = 'scene';
       let initialClips = [];
       let mixer = null;
+      let splatEdits = null;
 
       if (ext === 'spz' || ext === 'splat' || ext === 'ksplat' || ext === 'sog' || ext === 'rad') {
         rawObj = await loadSparkSplat(source, filename, true);
         itemType = 'SPLAT';
         classification = 'scene';
+        try {
+          splatEdits = await applySplatEdits(rawObj, filename.split('/').pop());
+          if (splatEdits?.waters?.length) splatEdits.enableTouch(camera, renderer.domElement);
+        } catch (err) { console.warn('splatedit:', err); }
       } else if (ext === 'ply') {
         const header = await sniffPlyHeader(source);
         const isSplatPly = header.includes('element chunk') ||
@@ -2513,6 +2520,10 @@
           rawObj = await loadSparkSplat(source, filename, true);
           itemType = 'SPLAT';
           classification = 'scene';
+          try {
+            splatEdits = await applySplatEdits(rawObj, filename.split('/').pop());
+            if (splatEdits?.waters?.length) splatEdits.enableTouch(camera, renderer.domElement);
+          } catch (err) { console.warn('splatedit:', err); }
         } else {
           await ensureEnvironmentForMesh();
           meshPlyLoader ||= new PLYLoader();
@@ -2578,6 +2589,7 @@
           classification,
           isCharacter: classification === 'character',
           object: finalObj,
+          splatEdits,
           mixer,
           clips: initialClips,
           activeClipIdx: initialClips.length ? 0 : -1,
@@ -2832,12 +2844,14 @@
       if (inXR) {
         const refSpace = renderer.xr.getReferenceSpace();
         if (xrFrame && refSpace) {
-          const vp = xrFrame.getViewerPose(refSpace);
-          if (vp && vp.transform) {
-            xrRig.updateMatrixWorld(true);
-            _xrHeadMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
-            xrHeadWorldPos.setFromMatrixPosition(_xrHeadMat);
-          }
+          try {
+            const vp = xrFrame.getViewerPose(refSpace);
+            if (vp && vp.transform) {
+              xrRig.updateMatrixWorld(true);
+              _xrHeadMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
+              xrHeadWorldPos.setFromMatrixPosition(_xrHeadMat);
+            }
+          } catch {}
         }
         handsSystem.update(dt, xrFrame);
         vrToolbar.update(dt, xrFrame);
@@ -2906,7 +2920,13 @@
         syncItemAudioPlayback(item, false);
         const activeAudio = getActiveAudioForItem(item);
         const speech = sampleSpeechFromAudio(activeAudio, dt);
-        if (item === selectedItem) selectedSpeechEnergy = speech.energy;
+        if (item === selectedItem) {
+          selectedSpeechEnergy = speech.energy;
+          if (activeAudio && audioMetaRow.style.display === 'flex') {
+            const dur = activeAudio.duration || activeAudio.audioEl?.duration || 0;
+            audioTimeEl.textContent = `${formatTimeSec(getAudioPlaybackTime(activeAudio))}/${formatTimeSec(dur)}`;
+          }
+        }
 
         if (item.ik) {
           item.ik.speech = speech;

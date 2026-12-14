@@ -2,13 +2,12 @@ import * as THREE from 'three';
 
 /**
  * Floating Fixed Mid-Air WebXR Toolbar + Spatial Interactions (VR/AR)
- * - Fixed world-space HUD summoned strictly in front of your headset via Button OR Left-Hand Open Palm
- * - Built-in 3D Drag Handle (grab with Controller Ray OR Bare-Hand Pinch to reposition HUD)
+ * - Fixed world-space HUD summoned right in front of your headset at arm's reach (0.56m)
+ * - Built-in 3D Drag Handle Bar (grab with Controller Ray OR Bare-Hand Pinch to move HUD)
  * - Full Single-Controller fallback (works cleanly with only 1 controller connected)
- * - Edit Mode: OFF = locked; ON = 3D Pointed Anchor + 1-Trigger Move + 2-Trigger Resize & Rotate
- * - Two-Hand Bare Pinch: Pull = Walk Forward (rig-local, zero feedback loop); Spread = Resize Scene
+ * - Edit Mode: OFF = locked (zero moving/resizing/rotating); ON = Pointed Anchor + Move/Resize/Rotate
  * - Right Controller Joystick: Walks Forward/Back & Turns
- * - IK Mode (next to Edit): Grab hands, elbows, knees, feet, head, hips via ik.js
+ * - IK Mode: Grab character IK handles (hands, elbows, knees, feet, head, hips)
  */
 export function createVRToolbar(ctx) {
   const {
@@ -53,23 +52,26 @@ export function createVRToolbar(ctx) {
   const lastViewerQuat = new THREE.Quaternion();
   let hasViewerPose = false;
   let pendingInitialSummon = false;
+  let latestXrFrame = null;
 
   const _vpMat = new THREE.Matrix4();
   const _vpPos = new THREE.Vector3();
   const _vpQuat = new THREE.Quaternion();
   const _vpScale = new THREE.Vector3();
 
-  function refreshViewerPose(xrFrame) {
+  function refreshViewerPose(xrFrame = latestXrFrame) {
     const refSpace = renderer.xr.getReferenceSpace();
     if (xrFrame && refSpace) {
-      const vp = xrFrame.getViewerPose(refSpace);
-      if (vp && vp.transform) {
-        xrRig.updateMatrixWorld(true);
-        _vpMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
-        _vpMat.decompose(lastViewerPos, lastViewerQuat, _vpScale);
-        hasViewerPose = true;
-        return true;
-      }
+      try {
+        const vp = xrFrame.getViewerPose(refSpace);
+        if (vp && vp.transform) {
+          xrRig.updateMatrixWorld(true);
+          _vpMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
+          _vpMat.decompose(lastViewerPos, lastViewerQuat, _vpScale);
+          hasViewerPose = true;
+          return true;
+        }
+      } catch {}
     }
     const xrCam = renderer.xr.getCamera();
     if (xrCam) {
@@ -168,7 +170,7 @@ export function createVRToolbar(ctx) {
   panelTex.colorSpace = THREE.SRGBColorSpace;
   panelTex.minFilter = THREE.LinearFilter;
 
-  const PANEL_W = 0.72;
+  const PANEL_W = 0.64;
   const PANEL_H = PANEL_W * (CH / CW);
 
   const panelGroup = new THREE.Group();
@@ -182,22 +184,21 @@ export function createVRToolbar(ctx) {
   panelGroup.add(panelMesh);
 
   // Grabbable 3D Drag Handle Bar below the panel
-  const HANDLE_W = 0.32;
+  const HANDLE_W = 0.30;
   const HANDLE_H = 0.036;
   const HANDLE_D = 0.022;
   const dragHandleMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.88
+    opacity: 0.90
   });
   const dragHandleMesh = new THREE.Mesh(
     new THREE.BoxGeometry(HANDLE_W, HANDLE_H, HANDLE_D),
     dragHandleMat
   );
-  dragHandleMesh.position.set(0, -(PANEL_H * 0.5 + 0.034), 0.006);
+  dragHandleMesh.position.set(0, -(PANEL_H * 0.5 + 0.032), 0.006);
   panelGroup.add(dragHandleMesh);
 
-  // Subtle grip dots on the handle
   const gripStrip = new THREE.Mesh(
     new THREE.BoxGeometry(0.14, 0.008, 0.026),
     new THREE.MeshBasicMaterial({ color: 0xe0f2fe })
@@ -214,7 +215,7 @@ export function createVRToolbar(ctx) {
   let panelDragMode = 'none'; // 'none' | 'ctrl' | 'pinch'
   let panelDragSlot = -1;
   let panelDragPinchSide = null;
-  let panelDragDist = 0.74;
+  let panelDragDist = 0.56;
   const panelDragOffset = new THREE.Vector3();
   const smoothPanelPos = new THREE.Vector3();
 
@@ -258,7 +259,7 @@ export function createVRToolbar(ctx) {
   const _toPanel = new THREE.Vector3();
 
   function summonInFrontOfUser(toggleIfAlreadyNear = false, fromPalm = false) {
-    refreshViewerPose(null);
+    refreshViewerPose(latestXrFrame);
     const camPos = lastViewerPos;
     const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(lastViewerQuat);
     camFwd.y = 0;
@@ -268,25 +269,25 @@ export function createVRToolbar(ctx) {
     if (toolbarVisible && panelGroup.visible) {
       _toPanel.subVectors(panelGroup.position, camPos);
       const d = _toPanel.length();
-      const inFront = d > 0.05 ? (_toPanel.clone().divideScalar(d).dot(camFwd) > 0.45) : true;
+      const inFront = d > 0.05 ? (_toPanel.clone().divideScalar(d).dot(camFwd) > 0.50) : true;
 
-      if (toggleIfAlreadyNear && d < 1.25 && inFront) {
+      if (toggleIfAlreadyNear && d < 0.90 && inFront) {
         toolbarVisible = false;
         panelGroup.visible = false;
         return;
       }
-      // If summoned from open palm and it's already comfortably right in front of you, don't jump it
-      if (fromPalm && d < 1.20 && inFront) {
+      if (fromPalm && d < 0.78 && inFront) {
         return;
       }
     }
 
     toolbarVisible = true;
     panelGroup.visible = true;
-    panelGroup.position.copy(camPos).addScaledVector(camFwd, 0.74);
-    panelGroup.position.y = camPos.y - 0.08;
+    // Comfortable arm's-reach distance (0.56m) right in front of wherever you are standing
+    panelGroup.position.copy(camPos).addScaledVector(camFwd, 0.56);
+    panelGroup.position.y = camPos.y - 0.10;
     panelGroup.up.set(0, 1, 0);
-    panelGroup.lookAt(camPos.x, camPos.y - 0.02, camPos.z);
+    panelGroup.lookAt(camPos.x, camPos.y - 0.04, camPos.z);
     smoothPanelPos.copy(panelGroup.position);
     dirty = true;
   }
@@ -364,8 +365,8 @@ export function createVRToolbar(ctx) {
     const modeHint = editOn
       ? 'EDIT ON: Point Anchor + 1-Trig Move | 2-Trig Resize+Rot | 1-Ctrl Grip+Stick Rot/Scale'
       : ikOn
-        ? 'IK ON: Grab Hands, Elbows, Knees, Feet, Head or Hips (Feet stay planted!)'
-        : '2-Pinch Pull = Walk Forward | Right Stick = Walk | Left Open Palm = Summon HUD';
+        ? 'IK ON: Grab Hands, Elbows, Knees, Feet, Head or Hips (Pull past reach to step!)'
+        : 'Right Stick = Walk & Turn | Touch Characters/Objects | Open Left Palm = Summon HUD';
     g.fillText(modeHint, 26, 394);
 
     for (const b of buttons) {
@@ -474,6 +475,7 @@ export function createVRToolbar(ctx) {
         }
         break;
       case 'resetScale': {
+        if (!getEditMode()) break;
         const root = getContentRoot?.();
         if (root) root.scale.setScalar(1.0);
         const s = getSelected();
@@ -552,7 +554,6 @@ export function createVRToolbar(ctx) {
     if (!toolbarVisible || !panelGroup.visible) return null;
     getRawWorldRay(ctrlIdx, raycaster.ray);
 
-    // Check 3D drag handle first
     const handleHits = raycaster.intersectObject(dragHandleMesh, false);
     if (handleHits.length) {
       return { btn: null, isHandle: true, dist: handleHits[0].distance, point: handleHits[0].point.clone() };
@@ -643,7 +644,7 @@ export function createVRToolbar(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 4. Interaction State (Edit, IK, Two-Hand Pinch Walk/Resize, 1-Controller)
+  // 4. Interaction State (Edit Mode ONLY for Move/Resize/Rotate, IK Mode)
   // ------------------------------------------------------------------
   let dragCtrlIdx = -1;
   let dragItem = null;
@@ -659,16 +660,6 @@ export function createVRToolbar(ctx) {
   let twoHandStartRotY = 0;
   let smoothTargetScale = 1.0;
   let smoothTargetRotY = 0;
-
-  // Bare two-hand pinch walk & resize state (in xrRig-local space!)
-  let pinchGestureActive = false;
-  const prevPinchMidLocal = new THREE.Vector3();
-  let prevPinchSep = 0.2;
-  let pinchMode = 'none'; // 'walk' | 'resize' | 'none'
-  const _pinchWorldMid = new THREE.Vector3();
-  const _pinchLocalMid = new THREE.Vector3();
-  const _rigInvQuat = new THREE.Quaternion();
-  const _camFwdLocal = new THREE.Vector3();
 
   let ikGrabCtrl = -1;
   let ikGrabHandle = null;
@@ -688,6 +679,14 @@ export function createVRToolbar(ctx) {
     if (uiHit) {
       if (uiHit.btn) handleButtonClick(uiHit.btn.id);
       return;
+    }
+
+    // Poke water pools if any splatEdits exist
+    if (!getEditMode()) {
+      getRawWorldRay(ctrlIdx, raycaster.ray);
+      for (const it of getItems()) {
+        if (it.splatEdits?.poke?.(raycaster.ray.origin, raycaster.ray.direction, 0.36)) break;
+      }
     }
 
     if (!ikManager?.isIKMode() && !selectState[1 - ctrlIdx]) {
@@ -725,7 +724,8 @@ export function createVRToolbar(ctx) {
     const session = renderer.xr.getSession();
     if (!session) return;
 
-    const gotPose = refreshViewerPose(xrFrame);
+    latestXrFrame = xrFrame || latestXrFrame;
+    const gotPose = refreshViewerPose(latestXrFrame);
     if (pendingInitialSummon && gotPose) {
       pendingInitialSummon = false;
       summonInFrontOfUser(false, false);
@@ -807,7 +807,19 @@ export function createVRToolbar(ctx) {
       }
     }
 
-    // Start dragging the toolbar via Controller Ray (Trigger or Grip on Handle Bar)
+    // Continuous water ripple while dragging trigger over water pool
+    if (!getEditMode() && panelDragMode === 'none') {
+      for (let i = 0; i < 2; i++) {
+        if (ctrlConnected[i] && triggers[i] && !panelHitCtrl[i]) {
+          getRawWorldRay(i, raycaster.ray);
+          for (const it of getItems()) {
+            it.splatEdits?.poke?.(raycaster.ray.origin, raycaster.ray.direction, 0.14);
+          }
+        }
+      }
+    }
+
+    // Start dragging toolbar via Controller Ray (Trigger or Grip on Handle Bar)
     if (panelDragMode === 'none' && toolbarVisible && panelGroup.visible) {
       for (let i = 0; i < 2; i++) {
         if (!ctrlConnected[i]) continue;
@@ -815,7 +827,7 @@ export function createVRToolbar(ctx) {
         if (wantPanelGrab && panelHitCtrl[i]?.isHandle) {
           panelDragMode = 'ctrl';
           panelDragSlot = i;
-          panelDragDist = THREE.MathUtils.clamp(panelHitCtrl[i].dist, 0.35, 3.0);
+          panelDragDist = THREE.MathUtils.clamp(panelHitCtrl[i].dist, 0.30, 3.0);
           panelDragOffset.copy(panelGroup.position).sub(panelHitCtrl[i].point);
           smoothPanelPos.copy(panelGroup.position);
           break;
@@ -823,7 +835,7 @@ export function createVRToolbar(ctx) {
       }
     }
 
-    // Start dragging the toolbar via Bare-Hand Pinch on Handle Bar
+    // Start dragging toolbar via Bare-Hand Pinch on Handle Bar
     if (panelDragMode === 'none' && toolbarVisible && panelGroup.visible) {
       const checkPinchHandle = (side, active, pinch, pos, tip) => {
         if (!active || !pinch) return false;
@@ -851,12 +863,12 @@ export function createVRToolbar(ctx) {
       } else {
         getSmoothedWorldRay(i, raycaster.ray);
         const pull = Math.abs(axY[i]) > 0.16 ? -axY[i] : 0;
-        if (pull !== 0) panelDragDist = THREE.MathUtils.clamp(panelDragDist + pull * 1.6 * dt, 0.35, 3.0);
+        if (pull !== 0) panelDragDist = THREE.MathUtils.clamp(panelDragDist + pull * 1.6 * dt, 0.30, 3.0);
         tmpHit.copy(raycaster.ray.origin).addScaledVector(raycaster.ray.direction, panelDragDist).add(panelDragOffset);
         smoothPanelPos.lerp(tmpHit, 1 - Math.exp(-16 * dt));
         panelGroup.position.copy(smoothPanelPos);
         panelGroup.up.set(0, 1, 0);
-        panelGroup.lookAt(lastViewerPos.x, lastViewerPos.y - 0.02, lastViewerPos.z);
+        panelGroup.lookAt(lastViewerPos.x, lastViewerPos.y - 0.04, lastViewerPos.z);
       }
     } else if (panelDragMode === 'pinch') {
       const isLeft = panelDragPinchSide === 'left';
@@ -870,11 +882,10 @@ export function createVRToolbar(ctx) {
         smoothPanelPos.lerp(tmpHit, 1 - Math.exp(-18 * dt));
         panelGroup.position.copy(smoothPanelPos);
         panelGroup.up.set(0, 1, 0);
-        panelGroup.lookAt(lastViewerPos.x, lastViewerPos.y - 0.02, lastViewerPos.z);
+        panelGroup.lookAt(lastViewerPos.x, lastViewerPos.y - 0.04, lastViewerPos.z);
       }
     }
 
-    // Handle bar highlight color
     if (panelDragMode !== 'none') {
       dragHandleMat.color.setHex(0xf59e0b);
     } else if (hoveredHandleBar || isPointNearDragHandle(pinchInfo.rightIndexTip) || isPointNearDragHandle(pinchInfo.leftIndexTip)) {
@@ -906,73 +917,8 @@ export function createVRToolbar(ctx) {
     const sel = getSelected();
 
     // ------------------------------------------------------------------
-    // 2) TWO-HAND BARE PINCH GESTURE (Rig-Local Pull = Walk Forward | Spread = Resize)
-    // ------------------------------------------------------------------
-    const bothBarePinch = pinchInfo.leftHandTracked && pinchInfo.rightHandTracked &&
-      pinchInfo.leftPinch && pinchInfo.rightPinch && !editOn && ikGrabCtrl === -1 && panelDragMode === 'none';
-
-    if (bothBarePinch && pinchInfo.leftPos && pinchInfo.rightPos) {
-      xrRig.updateMatrixWorld(true);
-      _pinchWorldMid.copy(pinchInfo.leftPos).add(pinchInfo.rightPos).multiplyScalar(0.5);
-      _pinchLocalMid.copy(_pinchWorldMid);
-      xrRig.worldToLocal(_pinchLocalMid);
-      const curSep = Math.max(0.04, pinchInfo.leftPos.distanceTo(pinchInfo.rightPos));
-
-      if (!pinchGestureActive) {
-        pinchGestureActive = true;
-        prevPinchMidLocal.copy(_pinchLocalMid);
-        prevPinchSep = curSep;
-        pinchMode = 'none';
-      } else {
-        // Compute headset forward in xrRig-local space AND world space
-        forward.set(0, 0, -1).applyQuaternion(lastViewerQuat);
-        forward.y = 0;
-        if (forward.lengthSq() < 1e-5) forward.set(0, 0, -1);
-        forward.normalize();
-
-        _rigInvQuat.copy(xrRig.quaternion).invert();
-        _camFwdLocal.copy(forward).applyQuaternion(_rigInvQuat);
-        _camFwdLocal.y = 0;
-        if (_camFwdLocal.lengthSq() < 1e-5) _camFwdLocal.set(0, 0, -1);
-        _camFwdLocal.normalize();
-
-        const sepDelta = curSep - prevPinchSep;
-        const localMove = tmpHit.copy(_pinchLocalMid).sub(prevPinchMidLocal);
-        const pullAlongFwd = localMove.dot(_camFwdLocal);
-
-        if (pinchMode === 'none') {
-          if (Math.abs(sepDelta) > 0.032) {
-            pinchMode = 'resize';
-          } else if (Math.abs(pullAlongFwd) > 0.014) {
-            pinchMode = 'walk';
-          }
-        }
-
-        if (pinchMode === 'walk') {
-          // Pulling hands toward your body (pullAlongFwd < 0) moves xrRig FORWARD!
-          const stepDist = THREE.MathUtils.clamp(-pullAlongFwd * 3.6, -0.28, 0.28);
-          xrRig.position.addScaledVector(forward, stepDist);
-          prevPinchMidLocal.lerp(_pinchLocalMid, 0.45);
-          prevPinchSep = THREE.MathUtils.lerp(prevPinchSep, curSep, 0.55);
-        } else if (pinchMode === 'resize') {
-          const root = getContentRoot?.();
-          if (root) {
-            const ratio = THREE.MathUtils.clamp(curSep / Math.max(0.04, prevPinchSep), 0.88, 1.14);
-            const nextS = Math.max(0.005, root.scale.x * ratio);
-            root.scale.setScalar(THREE.MathUtils.lerp(root.scale.x, nextS, 1 - Math.exp(-12 * dt)));
-            dirty = true;
-          }
-          prevPinchSep = THREE.MathUtils.lerp(prevPinchSep, curSep, 0.55);
-          prevPinchMidLocal.lerp(_pinchLocalMid, 0.55);
-        }
-      }
-    } else {
-      pinchGestureActive = false;
-      pinchMode = 'none';
-    }
-
-    // ------------------------------------------------------------------
-    // 3) EDIT MODE: Pointed Anchor + 1-Trigger Move + 2-Trigger Resize/Rotate
+    // 2) EDIT MODE ONLY: Pointed Anchor + 1-Trigger Move + 2-Trigger Resize/Rotate
+    //    (When Edit Mode is OFF: ZERO moving, resizing, or rotating!)
     // ------------------------------------------------------------------
     if (editOn && sel && panelDragMode === 'none') {
       const pos0 = ctrlConnected[0] ? smoothHandPos[0] : (pinchInfo.leftPos || smoothHandPos[0]);
@@ -1106,7 +1052,7 @@ export function createVRToolbar(ctx) {
     }
 
     // ------------------------------------------------------------------
-    // 4) IK MODE: Grab Hands, Elbows, Knees, Feet, Head, Hips
+    // 3) IK MODE: Ray or Direct-Hand Grab on Character IK Handles
     // ------------------------------------------------------------------
     if (ikOn && ikManager && !editOn && panelDragMode === 'none') {
       let hoveredHandle = null;
@@ -1172,7 +1118,7 @@ export function createVRToolbar(ctx) {
     prevGrip[1] = grips[1];
 
     // ------------------------------------------------------------------
-    // 5) Trigger + Joystick Time Control
+    // 4) Trigger + Joystick Time Control
     // ------------------------------------------------------------------
     let timeScrubbing = false;
     const busyManipulating = (dragCtrlIdx !== -1) || twoHandActive || (ikGrabCtrl !== -1) || (panelDragMode !== 'none');
@@ -1193,7 +1139,7 @@ export function createVRToolbar(ctx) {
     }
 
     // ------------------------------------------------------------------
-    // 6) VR Locomotion (Right Joystick Walks! + Left Joystick + 1-Ctrl Fallback)
+    // 5) VR Locomotion (Right Joystick Walks! + Left Joystick + 1-Ctrl Fallback)
     // ------------------------------------------------------------------
     const singleCtrlEditing = (singleCtrlSlot !== -1 && editOn && grips[singleCtrlSlot]);
     if (!timeScrubbing && dragCtrlIdx === -1 && ikGrabCtrl === -1 && panelDragMode === 'none' && !singleCtrlEditing) {
@@ -1210,7 +1156,6 @@ export function createVRToolbar(ctx) {
       let moveX = 0, moveZ = 0, moveY = 0, yaw = 0, sprint = 1.0;
 
       if (singleCtrlSlot !== -1) {
-        // 1-Controller Mode: Stick walks fwd/back & turns; Grip+Stick strafes & elevates
         const sx = Math.abs(axX[singleCtrlSlot]) > 0.14 ? axX[singleCtrlSlot] : 0;
         const sy = Math.abs(axY[singleCtrlSlot]) > 0.14 ? -axY[singleCtrlSlot] : 0;
         if (grips[singleCtrlSlot]) {
@@ -1221,10 +1166,6 @@ export function createVRToolbar(ctx) {
           yaw = -sx;
         }
       } else {
-        // Dual-Controller Mode:
-        // - Left Stick: Strafe X + Walk Fwd/Back (or Left Grip + Left Stick Y = Fly Up/Down)
-        // - Right Stick: Walk Fwd/Back (Y) + Turn Yaw (X)
-        // - Right Grip: Sprint 2.4x
         sprint = grips[1] ? 2.4 : 1.0;
         const lx = Math.abs(axX[0]) > 0.12 ? axX[0] : 0;
         const ly = Math.abs(axY[0]) > 0.12 ? -axY[0] : 0;
@@ -1258,7 +1199,7 @@ export function createVRToolbar(ctx) {
     }
 
     // ------------------------------------------------------------------
-    // 7) Selection Floor Ring + Fixed Mid-Air Toolbar Redraw
+    // 6) Selection Floor Ring + Fixed Mid-Air Toolbar Redraw
     // ------------------------------------------------------------------
     if (sel && sel.classification !== 'scene' && sel.object.visible) {
       selectionRing.visible = true;
@@ -1279,6 +1220,7 @@ export function createVRToolbar(ctx) {
       rayInit[0] = rayInit[1] = false;
       handInit[0] = handInit[1] = false;
       hasViewerPose = false;
+      latestXrFrame = null;
       pendingInitialSummon = true;
       panelDragMode = 'none';
       dirty = true;
@@ -1288,13 +1230,13 @@ export function createVRToolbar(ctx) {
       toolbarVisible = false;
       panelGroup.visible = false;
       pendingInitialSummon = false;
+      latestXrFrame = null;
       panelDragMode = 'none';
       selectionRing.visible = false;
       anchorGroup.visible = false;
       dragCtrlIdx = -1;
       dragItem = null;
       twoHandActive = false;
-      pinchGestureActive = false;
       if (ikGrabCtrl !== -1) {
         ikManager?.endGrab(ikGrabHandle);
         ikGrabCtrl = -1;

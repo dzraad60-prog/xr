@@ -1190,10 +1190,27 @@ export function createIKManager(ctx) {
 
     item.ik = ikState;
 
-    // VSPLAT: IK runs exactly once per frame from ikManager.update(dt). The render loop calls it
-    // after the engine's animation step and before drawing. Do NOT hook the engine 'update' event
-    // or ch.skin(): those re-entered applyCharacterPose 2-3x per frame with a fixed dt of 0.016,
-    // which caused drift, twisting and sliding.
+    if (item.type === 'VSPLAT') {
+      const obj = item.object;
+      const ch = obj.character;
+      const listenTarget = typeof obj.on === 'function' ? obj : (typeof ch?.on === 'function' ? ch : null);
+      if (listenTarget && !listenTarget._ikUpdateHooked) {
+        listenTarget._ikUpdateHooked = true;
+        listenTarget.on('update', () => {
+          if (!item.ik) return;
+          rig.vsplatBridge?.syncFromEngine();
+          applyCharacterPose(item, true, 0.016);
+        });
+      }
+      if (ch && typeof ch.skin === 'function' && !ch._ikHooked) {
+        const origSkin = ch.skin.bind(ch);
+        ch._ikHooked = true;
+        ch.skin = (...args) => {
+          if (item.ik) applyCharacterPose(item, false, 0.016);
+          return origSkin(...args);
+        };
+      }
+    }
 
     item.object.traverse((m) => {
       if ((m.isMesh || m.isPoints) && !m._ikBeforeRenderHooked) {

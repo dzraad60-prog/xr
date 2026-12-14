@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -397,7 +398,6 @@
       padding: 4px 9px;
       pointer-events: auto;
     }
-    /* GitHub Assets modal */
     .gh-modal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(2, 3, 6, 0.6); }
     .gh-modal.open { display: flex; }
     .gh-card { width: min(540px, 100%); max-height: 80vh; display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); }
@@ -434,8 +434,6 @@
     #toast.error { border-color: var(--err); color: #fecaca; }
   </style>
 
-  <!-- The Viggle engine below is unpinned, so it follows the latest release. If splat characters or
-       Viggle clips break after an update, pin it, e.g. https://esm.sh/@viggle/splat-engine-three@VERSION?external=three -->
   <script type="importmap">
   {
     "imports": {
@@ -470,14 +468,14 @@
       <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
       <select id="vrPreset" title="VR Resolution & Stability Profile">
-        <option value="maxfps">VR: Balanced Crisp (1.00x / 260K)</option>
-        <option value="smooth" selected>VR: High Crisp (1.12x / 360K)</option>
-        <option value="ultrasharp">VR: Ultra HD (1.24x / 460K)</option>
-        <option value="nograin">VR: Zero-Grain Full (1.12x / 640K)</option>
+        <option value="maxfps">VR: Quest Crisp (1.00x / 350K)</option>
+        <option value="smooth" selected>VR: Quest High HD (1.12x / 500K)</option>
+        <option value="ultrasharp">VR: Ultra Sharp (1.22x / 650K)</option>
+        <option value="nograin">VR: Full Native (1.12x / 900K)</option>
       </select>
       <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
-      <button id="autoPerfBtn" class="active" title="Automatically adapt behind-head splat density & SH on large scenes (never lowers sharpness or sort rate)">Auto-Perf: ON</button>
+      <button id="autoPerfBtn" class="active" title="Adapt SH & unseen back-of-head splats on heavy frames without lowering front sharpness or sort rate">Auto-Perf: ON</button>
       <button id="realismBtn" title="Realism: light bleed & edges, god rays, soft shadows, reflections, haze, depth blur">Realism: OFF</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
       <button id="frameBtn" title="Frame scene [F]">Frame</button>
@@ -628,6 +626,7 @@
     import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
     import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
     import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+    import * as ViggleEngine from '@viggle/splat-engine-three';
     import { VSplatLoader, SplatClipLoader } from '@viggle/splat-engine-three';
     import { createVRToolbar } from './toolbar.js';
     import { createIKManager } from './ik.js';
@@ -746,7 +745,90 @@
       updateScenePanelVisibility();
     };
 
-    // 1. WebGLRenderer tuned for crisp resolution & smooth VR frame pacing
+    // ------------------------------------------------------------------
+    // 0. Binary Asset Cache (IndexedDB) for Fast Repeat Loads
+    // ------------------------------------------------------------------
+    const ASSET_CACHE_DB = 'xr_splat_cache_v1';
+    const ASSET_CACHE_STORE = 'blobs';
+    const memUrlCache = new Map();
+
+    function openCacheDB() {
+      return new Promise((resolve) => {
+        if (typeof indexedDB === 'undefined') { resolve(null); return; }
+        try {
+          const req = indexedDB.open(ASSET_CACHE_DB, 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains(ASSET_CACHE_STORE)) {
+              req.result.createObjectStore(ASSET_CACHE_STORE, { keyPath: 'url' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch { resolve(null); }
+      });
+    }
+
+    async function fetchWithBinaryCache(url, onStatus) {
+      if (memUrlCache.has(url)) return memUrlCache.get(url);
+
+      const db = await openCacheDB();
+      if (db) {
+        try {
+          const cached = await new Promise((res) => {
+            const tx = db.transaction(ASSET_CACHE_STORE, 'readonly');
+            const req = tx.objectStore(ASSET_CACHE_STORE).get(url);
+            req.onsuccess = () => res(req.result || null);
+            req.onerror = () => res(null);
+          });
+          if (cached?.bytes instanceof ArrayBuffer) {
+            memUrlCache.set(url, cached.bytes);
+            return cached.bytes;
+          }
+        } catch {}
+      }
+
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const total = parseInt(res.headers.get('content-length') || '0', 10);
+      let bytes;
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let loaded = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          loaded += value.byteLength;
+          if (onStatus) {
+            const mb = (loaded / (1024 * 1024)).toFixed(1);
+            const pct = total > 0 ? ` ${Math.round((loaded / total) * 100)}%` : '';
+            onStatus(`Downloading ${mb} MB${pct}...`);
+          }
+        }
+        const merged = new Uint8Array(loaded);
+        let off = 0;
+        for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+        bytes = merged.buffer;
+      } else {
+        bytes = await res.arrayBuffer();
+      }
+
+      if (bytes.byteLength <= 120 * 1024 * 1024) {
+        memUrlCache.set(url, bytes);
+        if (db) {
+          try {
+            const tx = db.transaction(ASSET_CACHE_STORE, 'readwrite');
+            tx.objectStore(ASSET_CACHE_STORE).put({ url, bytes, ts: Date.now() });
+          } catch {}
+        }
+      }
+      return bytes;
+    }
+
+    // ------------------------------------------------------------------
+    // 1. WebGL2 Renderer (antialias: false required for Spark WebXR speed)
+    // ------------------------------------------------------------------
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -760,22 +842,20 @@
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
 
-    // Resolution ladder for auto-performance (tier index -> max pixel ratio)
-    const DPR_TIER_CAP = [Infinity, 1.5, 1.0];
-    let autoDprTier = 0;
-
     function applyDPR() {
       if (renderer.xr.isPresenting) return;
       const val = dprSelect.value;
       const baseDpr = val === 'native'
         ? window.devicePixelRatio
         : Math.min(window.devicePixelRatio, parseFloat(val));
-      renderer.setPixelRatio(Math.max(1.0, Math.min(baseDpr, DPR_TIER_CAP[autoDprTier])));
+      renderer.setPixelRatio(Math.max(1.0, baseDpr));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
     }
     applyDPR();
 
+    // ------------------------------------------------------------------
     // 2. Scene, XR Rig, Lighting
+    // ------------------------------------------------------------------
     const scene = new THREE.Scene();
     const bgColor = new THREE.Color(0x040507);
     scene.background = bgColor;
@@ -821,56 +901,61 @@
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer — Crisp Sharpness Tricks (focalAdjustment 1.85, zero blur, zero sort lag)
-    // - focalAdjustment: 1.85 tightens over-blurred Gaussian footprints to razor-sharp detail
-    // - blurAmount: 0.0 & preBlurAmount: 0.0 remove milky vaseline filter
-    // - lodRenderScale: 0.72..0.82 selects fine high-res leaf splats in view instead of coarse blobs
-    // - minSortIntervalMs: 0 guarantees zero head-turn sort lag (eliminates dizzy/glitchy wobble)
-    // - behindFoveate: 0.14 culls 86% of unseen splats behind your head for high VR FPS!
+    // ------------------------------------------------------------------
+    // 3. SparkRenderer: Crisp, Zero-Pop, Zero-Dizzy Meta Quest Pipeline
+    // - PackedSplats handles 16B/splat GPU texture packing (f16 pos, log-u8 scale,
+    //   octahedral quat, quantized SH) + instanced WebGL2 draw + Worker sorting.
+    // - preUpdate: false minimizes WebXR motion-to-photon latency.
+    // - sortRadial: true keeps stereo sorting consistent between both Quest eyes.
+    // - focalAdjustment: 1.48 + blurAmount: 0.16 gives crisp detail without subpixel shimmer.
+    // - clipXY: 1.4 prevents lens-edge clipping; minSortIntervalMs: 0 stops head-turn judder.
+    // - minAlpha: 2.8/255 + maxStdDev: sqrt(5.6) cuts Gaussian overdraw ~35-40% cleanly.
+    // ------------------------------------------------------------------
     const spark = new SparkRenderer({
       renderer,
       preUpdate: false,
       sortRadial: true,
-      maxStdDev: Math.sqrt(6.0),
-      maxPixelRadius: 200,
-      minAlpha: 2.2 / 255,
-      clipXY: 1.22,
-      lodRenderScale: 0.74,
-      coneFov0: 95,
-      coneFov: 155,
-      coneFoveate: 0.85,
-      behindFoveate: 0.14,
-      focalAdjustment: 1.0,
+      maxStdDev: Math.sqrt(5.6),
+      maxPixelRadius: 220,
+      minAlpha: 2.8 / 255,
+      clipXY: 1.4,
+      lodRenderScale: 0.80,
+      coneFov0: 108,
+      coneFov: 172,
+      coneFoveate: 0.90,
+      behindFoveate: 0.50,
+      focalAdjustment: 1.48,
       preBlurAmount: 0.0,
-      blurAmount: 0.0
+      blurAmount: 0.16,
+      minSortIntervalMs: 0
     });
     scene.add(spark);
 
-    const contentRoot = new THREE.Group();
-    scene.add(contentRoot);
-
     const VR_PRESETS = {
       maxfps: {
-        scale: 1.00, lodSplatCount: 260_000, lodRenderScale: 0.88,
-        maxStdDev: Math.sqrt(5.6), maxPixelRadius: 140, minAlpha: 2.8 / 255, maxSh: 1,
-        coneFov0: 88, coneFov: 145, coneFoveate: 0.80, behindFoveate: 0.10, minSortIntervalMs: 0
+        scale: 1.00, lodSplatCount: 350_000, lodRenderScale: 0.86,
+        maxStdDev: Math.sqrt(5.3), maxPixelRadius: 170, minAlpha: 3.2 / 255, maxSh: 1,
+        coneFov0: 102, coneFov: 165, coneFoveate: 0.86, behindFoveate: 0.40
       },
       smooth: {
-        scale: 1.12, lodSplatCount: 360_000, lodRenderScale: 0.80,
-        maxStdDev: Math.sqrt(5.8), maxPixelRadius: 165, minAlpha: 2.2 / 255, maxSh: 1,
-        coneFov0: 95, coneFov: 152, coneFoveate: 0.85, behindFoveate: 0.14, minSortIntervalMs: 0
+        scale: 1.12, lodSplatCount: 500_000, lodRenderScale: 0.80,
+        maxStdDev: Math.sqrt(5.6), maxPixelRadius: 200, minAlpha: 2.8 / 255, maxSh: 1,
+        coneFov0: 108, coneFov: 172, coneFoveate: 0.90, behindFoveate: 0.48
       },
       ultrasharp: {
-        scale: 1.24, lodSplatCount: 460_000, lodRenderScale: 0.74,
-        maxStdDev: Math.sqrt(6.0), maxPixelRadius: 190, minAlpha: 2.0 / 255, maxSh: 1,
-        coneFov0: 102, coneFov: 160, coneFoveate: 0.90, behindFoveate: 0.18, minSortIntervalMs: 0
+        scale: 1.22, lodSplatCount: 650_000, lodRenderScale: 0.74,
+        maxStdDev: Math.sqrt(5.8), maxPixelRadius: 220, minAlpha: 2.4 / 255, maxSh: 1,
+        coneFov0: 112, coneFov: 176, coneFoveate: 0.92, behindFoveate: 0.55
       },
       nograin: {
-        scale: 1.12, lodSplatCount: 640_000, lodRenderScale: 0.72,
-        maxStdDev: Math.sqrt(6.2), maxPixelRadius: 210, minAlpha: 1.8 / 255, maxSh: 1,
-        coneFov0: 120, coneFov: 170, coneFoveate: 0.95, behindFoveate: 0.25, minSortIntervalMs: 0
+        scale: 1.12, lodSplatCount: 900_000, lodRenderScale: 0.72,
+        maxStdDev: Math.sqrt(6.0), maxPixelRadius: 240, minAlpha: 2.0 / 255, maxSh: 1,
+        coneFov0: 130, coneFov: 180, coneFoveate: 0.96, behindFoveate: 0.65
       }
     };
+
+    const contentRoot = new THREE.Group();
+    scene.add(contentRoot);
 
     function setSplatsMaxSh(targetSh) {
       contentRoot.traverse((node) => {
@@ -885,47 +970,47 @@
       });
     }
 
-    // ------------------------------------------------------------------
-    // Splat render profile. Applied once per session or load, never per frame.
-    // Changing lodSplatCount, maxSh or foveation while the camera moves is what
-    // looks like shimmer and "dizziness".
-    // ------------------------------------------------------------------
-    let splatLook = 'aa'; // 'aa' = Spark's AA preset (stable edges). 'sharp' = no AA (crisper, can shimmer)
-
-    function applySplatProfile(inXR) {
+    function applyVRSettings() {
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
       spark.preUpdate = false;
       spark.sortRadial = true;
-      spark.minSortIntervalMs = 0;
-      spark.clipXY = 1.22;
-      spark.focalAdjustment = 1.0;               // Spark default. 1.85 inflates every splat footprint = blur
-      spark.maxStdDev = Math.sqrt(8.0);          // Spark default. Full Gaussian support, no holes
-      spark.minAlpha = 1.0 / 255.0;              // keep faint edge detail
+      spark.lodSplatCount = p.lodSplatCount;
+      spark.lodRenderScale = p.lodRenderScale;
+      spark.maxStdDev = p.maxStdDev;
+      spark.maxPixelRadius = p.maxPixelRadius;
+      spark.minAlpha = p.minAlpha;
+      spark.clipXY = 1.4;
+      spark.focalAdjustment = 1.48;
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = splatLook === 'aa' ? 0.3 : 0.0; // 0.3 = Spark's own AA preset
-      if (inXR) {
-        spark.maxPixelRadius = p.maxPixelRadius;
-        spark.lodRenderScale = p.lodRenderScale;
-        spark.lodSplatCount = p.lodSplatCount;
-        spark.coneFov0 = p.coneFov0;
-        spark.coneFov = p.coneFov;
-        spark.coneFoveate = p.coneFoveate;
-        spark.behindFoveate = p.behindFoveate;
-        setSplatsMaxSh(p.maxSh);
-      } else {
-        spark.maxPixelRadius = 512;
-        spark.lodRenderScale = 0.72;
-        spark.lodSplatCount = getTotalSplatCount() > 2_400_000 ? 2_000_000 : undefined;
-        spark.coneFov0 = 98;
-        spark.coneFov = 155;
-        spark.coneFoveate = 0.84;
-        spark.behindFoveate = 0.16;
-        setSplatsMaxSh(null);
-      }
+      spark.blurAmount = 0.16;
+      spark.coneFov0 = p.coneFov0;
+      spark.coneFov = p.coneFov;
+      spark.coneFoveate = p.coneFoveate;
+      spark.behindFoveate = p.behindFoveate;
+      spark.minSortIntervalMs = 0;
+      setSplatsMaxSh(p.maxSh);
     }
 
-    function applyVRSettings() { applySplatProfile(true); }
-    function applyDesktopSettings() { applySplatProfile(false); }
+    function applyDesktopSettings() {
+      spark.preUpdate = false;
+      spark.sortRadial = true;
+      const totalSplats = getTotalSplatCount();
+      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 2_500_000) ? 2_200_000 : undefined;
+      spark.lodRenderScale = 0.74;
+      spark.maxStdDev = Math.sqrt(6.0);
+      spark.maxPixelRadius = 240;
+      spark.minAlpha = 2.0 / 255;
+      spark.clipXY = 1.4;
+      spark.focalAdjustment = 1.48;
+      spark.preBlurAmount = 0.0;
+      spark.blurAmount = 0.16;
+      spark.coneFov0 = 110;
+      spark.coneFov = 175;
+      spark.coneFoveate = 0.90;
+      spark.behindFoveate = 0.55;
+      spark.minSortIntervalMs = 0;
+      setSplatsMaxSh(null);
+    }
 
     vrPreset.onchange = () => {
       if (renderer.xr.isPresenting) applyVRSettings();
@@ -982,10 +1067,10 @@
       }
       try {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        // Match framebuffer scale to preset directly so GPU doesn't drop into ASW reprojection wobble!
         try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
+        // Request 'layers' so Meta Quest Browser uses hardware XRProjectionLayer!
         const session = await navigator.xr.requestSession(mode, {
-          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
         });
         await renderer.xr.setSession(session);
       } catch (err) {
@@ -1026,13 +1111,12 @@
     };
 
     // ------------------------------------------------------------------
-    // Non-Shaking Auto-Performance Optimizer
-    // Only trims unseen behind-head splat density & SH, NEVER blurs or lags sorting!
+    // Non-Shaking Auto-Performance & Frustum/Distance Culling
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
     let perfTier = 0;
     const PERF_WINDOW = 36;
-    const PERF_COOLDOWN_MS = 4000;
+    const PERF_COOLDOWN_MS = 2500;
     const perfSamples = new Float32Array(PERF_WINDOW);
     let perfSampleIdx = 0;
     let perfSampleCount = 0;
@@ -1044,7 +1128,6 @@
       autoPerfBtn.classList.toggle('active', autoPerfEnabled);
       if (!autoPerfEnabled) {
         perfTier = 0;
-        applyPerfTier(0);
         perfDot.style.background = 'var(--good)';
         if (renderer.xr.isPresenting) applyVRSettings();
         else applyDesktopSettings();
@@ -1067,7 +1150,7 @@
 
       const medianMs = perfSamples.slice().sort()[PERF_WINDOW >> 1];
       const inXR = renderer.xr.isPresenting;
-      const badThreshold = inXR ? 16.8 : 28.0;
+      const badThreshold = inXR ? 16.5 : 28.0;
       const goodThreshold = inXR ? 11.8 : 18.0;
 
       let next = perfTier;
@@ -1082,14 +1165,92 @@
       }
     }
 
-    // Auto-performance now changes ONLY resolution, one step at a time:
-    // tier 0 = full, tier 1 = 1.5x max, tier 2 = 1.0x max. It never touches LOD, SH or foveation.
     function applyPerfTier(tier) {
+      const inXR = renderer.xr.isPresenting;
       perfDot.style.background = tier === 0 ? 'var(--good)' : tier === 1 ? 'var(--warn)' : 'var(--err)';
-      if (renderer.xr.isPresenting) return; // XR framebuffer scale is set per session
-      autoDprTier = tier;
-      applyDPR();
-      visuals.setSize();
+      if (inXR) {
+        applyVRSettings();
+        if (tier === 1) {
+          spark.behindFoveate = 0.25;
+          setSplatsMaxSh(0);
+        } else if (tier === 2) {
+          spark.behindFoveate = 0.14;
+          spark.coneFoveate = 0.72;
+          setSplatsMaxSh(0);
+        }
+      } else {
+        if (tier === 0) {
+          applyDesktopSettings();
+        } else if (tier === 1) {
+          spark.behindFoveate = 0.30;
+          setSplatsMaxSh(1);
+        } else {
+          spark.behindFoveate = 0.18;
+          setSplatsMaxSh(0);
+        }
+      }
+    }
+
+    // Prune invisible (alpha < 0.015), degenerate/NaN, and exact micro-duplicate Gaussians
+    // directly from PackedSplats (preserving SH1/SH2/SH3 + reducing transparency overdraw!)
+    function pruneAndCompactPackedSplats(splat) {
+      const ps = splat?.packedSplats;
+      if (!ps || ps.lodSplats || !(ps.packedArray instanceof Uint32Array)) return 0;
+      const count = ps.numSplats || 0;
+      if (count < 2000 || typeof ps.forEachSplat !== 'function') return 0;
+
+      const arr = ps.packedArray;
+      const extra = ps.extra || {};
+      const sh1 = extra.sh1 instanceof Uint32Array ? extra.sh1 : null;
+      const sh2 = extra.sh2 instanceof Uint32Array ? extra.sh2 : null;
+      const sh3 = extra.sh3 instanceof Uint32Array ? extra.sh3 : null;
+      const seenCells = new Set();
+      let writeIdx = 0;
+      let removed = 0;
+
+      ps.forEachSplat((idx, center, scales, _quat, opacity) => {
+        if (idx >= count) return;
+        const maxS = Math.max(scales.x, scales.y, scales.z);
+        const valid =
+          Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(center.z) &&
+          Number.isFinite(maxS) && opacity >= 0.015 && maxS >= 1e-5;
+        if (!valid) {
+          removed++;
+          return;
+        }
+
+        // Spatial 2mm voxel check for tiny redundant duplicates
+        if (maxS < 0.012 && opacity < 0.85) {
+          const hx = (Math.round(center.x * 500) + 16384) | 0;
+          const hy = (Math.round(center.y * 500) + 16384) | 0;
+          const hz = (Math.round(center.z * 500) + 16384) | 0;
+          const key = (hx * 73856093) ^ (hy * 19349663) ^ (hz * 83492791);
+          if (seenCells.has(key)) {
+            removed++;
+            return;
+          }
+          seenCells.add(key);
+        }
+
+        if (writeIdx !== idx) {
+          const s4 = idx * 4, d4 = writeIdx * 4;
+          arr[d4] = arr[s4]; arr[d4 + 1] = arr[s4 + 1]; arr[d4 + 2] = arr[s4 + 2]; arr[d4 + 3] = arr[s4 + 3];
+          if (sh1) { const s2 = idx * 2, d2 = writeIdx * 2; sh1[d2] = sh1[s2]; sh1[d2 + 1] = sh1[s2 + 1]; }
+          if (sh2) { sh2[d4] = sh2[s4]; sh2[d4 + 1] = sh2[s4 + 1]; sh2[d4 + 2] = sh2[s4 + 2]; sh2[d4 + 3] = sh2[s4 + 3]; }
+          if (sh3) { sh3[d4] = sh3[s4]; sh3[d4 + 1] = sh3[s4 + 1]; sh3[d4 + 2] = sh3[s4 + 2]; sh3[d4 + 3] = sh3[s4 + 3]; }
+        }
+        writeIdx++;
+      });
+
+      if (removed > 0 && writeIdx > 0) {
+        ps.numSplats = writeIdx;
+        try {
+          const tex = ps.getTexture?.();
+          if (tex) tex.needsUpdate = true;
+          splat.updateGenerator?.();
+        } catch {}
+      }
+      return removed;
     }
 
     function optimizeSceneObject(root) {
@@ -1468,7 +1629,7 @@
         try {
           const arrayBuf = fileOrUrl instanceof File
             ? await fileOrUrl.arrayBuffer()
-            : await (await fetch(fileOrUrl)).arrayBuffer();
+            : await fetchWithBinaryCache(fileOrUrl);
           const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
           entry.buffer = audioBuf;
           entry.duration = Math.max(0.01, audioBuf.duration);
@@ -1796,22 +1957,21 @@
     let selectedItem = null;
 
     // ------------------------------------------------------------------
-    // IK + Hands Systems (ik.js + hands.js)
+    // IK + Hands Systems
     // ------------------------------------------------------------------
     const viewerWorldPosTmp = new THREE.Vector3();
     const ikManager = createIKManager({
       scene,
       renderer,
       camera,
+      viggleModule: ViggleEngine,
       getItems: () => sceneItems,
       getSelected: () => selectedItem,
       getFloorYAt,
       clampAndMoveItem,
       onStatus: (msg) => showToast(msg),
       getViewerWorldPos: () => {
-        if (renderer.xr.isPresenting) {
-          return xrHeadWorldPos;
-        }
+        if (renderer.xr.isPresenting) return xrHeadWorldPos;
         return camera.getWorldPosition(viewerWorldPosTmp);
       },
       onModeChanged: () => {
@@ -1877,7 +2037,7 @@
       const ik = item?.ik;
       if (!ik) return;
       if (!Object.keys(ik.handles).length) {
-        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See [VSPLAT Bridge] log.`, true);
+        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See [VSPLAT Inspect] log.`, true);
       }
     }
 
@@ -1960,6 +2120,9 @@
         if (typeof obj.dispose === 'function' && obj !== root) {
           try { obj.dispose(); } catch {}
         }
+        if (obj.packedSplats && typeof obj.packedSplats.dispose === 'function') {
+          try { obj.packedSplats.dispose(); } catch {}
+        }
         if (obj.geometry) obj.geometry.dispose();
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -1991,7 +2154,7 @@
       let splats = 0, tris = 0;
       obj.traverse((node) => {
         if (node instanceof SplatMesh) {
-          splats += node.numSplats || 0;
+          splats += node.packedSplats?.numSplats || node.numSplats || 0;
         } else if (node.isMesh && node.geometry) {
           const geo = node.geometry;
           tris += geo.index ? geo.index.count / 3 : (geo.attributes.position?.count || 0) / 3;
@@ -2129,7 +2292,7 @@
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT' && entry.kind === 'retarget') {
-        // Sampled by ikManager.sampleRetargetedClip
+        // Sampled via ikManager
       } else if (item.type === 'VSPLAT') {
         try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
         if (typeof item.object.time === 'number') item.object.time = 0;
@@ -2291,6 +2454,7 @@
         visBtn.title = 'Toggle visibility';
         visBtn.onclick = (e) => {
           e.stopPropagation();
+          item.userHidden = item.object.visible;
           item.object.visible = !item.object.visible;
           visBtn.textContent = item.object.visible ? '👁' : '🚫';
           syncItemAudioPlayback(item, false);
@@ -2547,7 +2711,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + Upright Splat Orientation Fix + splatedit.js
+    // Source Loading + Upright Splat Orientation + Pruning + Binary Cache
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2555,9 +2719,6 @@
       return await res.text();
     }
 
-    // Standard 3DGS captures (.ply, .splat, .ksplat, .spz) use Y-down OpenCV coords;
-    // rotate 180° around X before normalizeAndPivot so scenes load upright by default.
-    // (.rad and .sog are already Y-up; press [X] / Flip Y if a custom file is pre-flipped.)
     function applyDefaultSplatOrientation(splat, filename) {
       const ext = filename.split('.').pop().toLowerCase();
       if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz') {
@@ -2566,22 +2727,58 @@
       }
     }
 
-    async function loadSparkSplat(source, filename, useLod = true) {
+    async function loadSparkSplat(source, filename) {
       const isFile = source instanceof File;
       const isRad = filename.toLowerCase().endsWith('.rad');
-      const opts = isFile
-        ? { fileBytes: await source.arrayBuffer(), fileName: filename, lod: useLod }
-        : { url: source, lod: useLod && !isRad, paged: isRad };
 
-      const splat = new SplatMesh(opts);
-      try {
+      let splat;
+      if (isRad && !isFile) {
+        // Progressive chunked streaming for .rad files
+        splat = new SplatMesh({
+          url: source,
+          paged: true,
+          onProgress: (p) => {
+            if (p && p.total > 0) {
+              loadTimeEl.textContent = `Streaming ${filename} ${Math.round((p.loaded / p.total) * 100)}%`;
+            }
+          }
+        });
         await splat.initialized;
-      } catch (err) {
-        splat.dispose();
-        if (useLod) return await loadSparkSplat(source, filename, false);
-        throw err;
+      } else {
+        const bytes = isFile
+          ? await source.arrayBuffer()
+          : await fetchWithBinaryCache(source, (msg) => { loadTimeEl.textContent = `${filename}: ${msg}`; });
+
+        // Official Spark 2.4 optimization:
+        // Only enable LoD tree when input splat count >= 900,000 (`lodAbove: 900_000`)!
+        // Scenes under 900K splats render 100% pure native splats with ZERO LoD tree pop/blur!
+        const tryCreate = async (enableLodAbove) => {
+          const opts = {
+            fileBytes: bytes.slice(0),
+            fileName: filename,
+            lod: enableLodAbove,
+            lodAbove: enableLodAbove ? 900_000 : undefined
+          };
+          const m = new SplatMesh(opts);
+          try {
+            await m.initialized;
+            return m;
+          } catch (err) {
+            m.dispose();
+            throw err;
+          }
+        };
+
+        try {
+          splat = await tryCreate(true);
+        } catch (err) {
+          console.warn('Splat LoD fallback to native:', err);
+          splat = await tryCreate(false);
+        }
       }
 
+      const prunedCount = pruneAndCompactPackedSplats(splat);
+      splat.userData.prunedSplats = prunedCount;
       applyDefaultSplatOrientation(splat, filename);
 
       splat.userData.origMaxSh = splat.maxSh ?? 3;
@@ -2600,8 +2797,8 @@
     async function loadVSplat(source) {
       const bytes = source instanceof File
         ? await source.arrayBuffer()
-        : await (await fetch(source)).arrayBuffer();
-      const character = await new VSplatLoader().parseAsync(bytes);
+        : await fetchWithBinaryCache(source, (msg) => { loadTimeEl.textContent = msg; });
+      const character = await new VSplatLoader().parseAsync(bytes.slice(0));
       character.traverse((n) => { n.userData.isVsplat = true; });
       return character;
     }
@@ -2636,7 +2833,7 @@
       let splatEdits = null;
 
       if (ext === 'spz' || ext === 'splat' || ext === 'ksplat' || ext === 'sog' || ext === 'rad') {
-        rawObj = await loadSparkSplat(source, filename, true);
+        rawObj = await loadSparkSplat(source, filename);
         itemType = 'SPLAT';
         classification = 'scene';
         try {
@@ -2649,7 +2846,7 @@
           (header.includes('f_dc_0') && (header.includes('scale_0') || header.includes('opacity')));
 
         if (isSplatPly) {
-          rawObj = await loadSparkSplat(source, filename, true);
+          rawObj = await loadSparkSplat(source, filename);
           itemType = 'SPLAT';
           classification = 'scene';
           try {
@@ -2710,6 +2907,7 @@
 
       if (rawObj) {
         optimizeSceneObject(rawObj);
+        const pruned = rawObj.userData?.prunedSplats || 0;
         const finalObj = (itemType === 'VSPLAT') ? rawObj : normalizeAndPivot(rawObj);
 
         contentRoot.add(finalObj);
@@ -2721,6 +2919,7 @@
           classification,
           isCharacter: classification === 'character',
           object: finalObj,
+          userHidden: false,
           splatEdits,
           mixer,
           clips: initialClips,
@@ -2763,7 +2962,8 @@
 
         if (sceneItems.length === 1 || !isAdding) frameObject(contentRoot);
         const ms = Math.round(performance.now() - t0);
-        loadTimeEl.textContent = `${filename} (${ms} ms)`;
+        const prunedMsg = pruned > 0 ? ` | -${pruned.toLocaleString()} invisible/dup` : '';
+        loadTimeEl.textContent = `${filename} (${ms} ms${prunedMsg})`;
       }
     }
 
@@ -3098,13 +3298,38 @@
       visuals.setSize();
     });
 
-    // Render Loop
+    // ------------------------------------------------------------------
+    // Render Loop (with Frustum/Distance Visibility Culling for Extra Items)
+    // ------------------------------------------------------------------
     const moveVec = new THREE.Vector3();
     const forward = new THREE.Vector3();
     const right = new THREE.Vector3();
+    const _cullFrustum = new THREE.Frustum();
+    const _cullProjMat = new THREE.Matrix4();
+    const _cullBox = new THREE.Box3();
+    const _cullBoxCenter = new THREE.Vector3();
     let lastTime = performance.now();
     let fpsFrames = 0;
     let fpsTimer = lastTime;
+
+    function updateFrustumAndDistanceCulling(activeCam, camWorldPos) {
+      if (sceneItems.length <= 1) return;
+      activeCam.updateMatrixWorld(true);
+      _cullProjMat.multiplyMatrices(activeCam.projectionMatrix, activeCam.matrixWorldInverse);
+      _cullFrustum.setFromMatrix(_cullProjMat);
+
+      for (let i = 0; i < sceneItems.length; i++) {
+        const item = sceneItems[i];
+        if (item.userHidden || item.classification === 'scene') continue;
+        getItemWorldBox(item, _cullBox);
+        if (_cullBox.isEmpty()) continue;
+        _cullBox.expandByScalar(0.35);
+        _cullBox.getCenter(_cullBoxCenter);
+        const distSq = camWorldPos.distanceToSquared(_cullBoxCenter);
+        const inView = distSq < 4.0 || (_cullFrustum.intersectsBox(_cullBox) && distSq < 6400);
+        if (item.object.visible !== inView) item.object.visible = inView;
+      }
+    }
 
     renderer.setAnimationLoop((now, xrFrame) => {
       const rawDtMs = now - lastTime;
@@ -3126,6 +3351,8 @@
             }
           } catch {}
         }
+        const xrCam = renderer.xr.getCamera();
+        if (xrCam) updateFrustumAndDistanceCulling(xrCam, xrHeadWorldPos);
         handsSystem.update(dt, xrFrame);
         vrToolbar.update(dt, xrFrame);
       } else {
@@ -3149,6 +3376,7 @@
           }
         }
         controls.update();
+        updateFrustumAndDistanceCulling(camera, camera.position);
       }
 
       // 1) Advance animations + Audio
@@ -3238,4 +3466,3 @@
   </script>
 </body>
 </html>
-

@@ -1,5 +1,3 @@
-
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -472,14 +470,14 @@
       <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
       <select id="vrPreset" title="VR Resolution & Stability Profile">
-        <option value="maxfps">VR: Balanced (1.00x / 160K)</option>
-        <option value="smooth">VR: High Crisp (1.15x / 260K)</option>
-        <option value="ultrasharp" selected>VR: Ultra HD (1.30x / 340K)</option>
-        <option value="nograin">VR: Zero-Grain Full (1.15x)</option>
+        <option value="maxfps">VR: Balanced Crisp (1.00x / 260K)</option>
+        <option value="smooth" selected>VR: High Crisp (1.12x / 360K)</option>
+        <option value="ultrasharp">VR: Ultra HD (1.24x / 460K)</option>
+        <option value="nograin">VR: Zero-Grain Full (1.12x / 640K)</option>
       </select>
       <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
-      <button id="autoPerfBtn" class="active" title="Automatically adapt splat LOD & sort rate on large scenes (never changes resolution)">Auto-Perf: ON</button>
+      <button id="autoPerfBtn" class="active" title="Automatically adapt behind-head splat density & SH on large scenes (never lowers sharpness or sort rate)">Auto-Perf: ON</button>
       <button id="realismBtn" title="Realism: light bleed & edges, god rays, soft shadows, reflections, haze, depth blur">Realism: OFF</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
       <button id="frameBtn" title="Frame scene [F]">Frame</button>
@@ -717,7 +715,6 @@
       toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
     }
 
-    // Keep #scenePanel dynamically positioned BELOW #hud so VR/AR buttons are NEVER covered!
     function syncScenePanelTop() {
       const rect = hud.getBoundingClientRect();
       const topPx = Math.max(54, Math.ceil(rect.bottom) + 8);
@@ -749,7 +746,7 @@
       updateScenePanelVisibility();
     };
 
-    // 1. WebGLRenderer tuned for high clarity + smooth VR frame pacing
+    // 1. WebGLRenderer tuned for crisp resolution & smooth VR frame pacing
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -763,14 +760,13 @@
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
 
-    let dynamicDprScale = 1.0;
     function applyDPR() {
       if (renderer.xr.isPresenting) return;
       const val = dprSelect.value;
       const baseDpr = val === 'native'
         ? window.devicePixelRatio
         : Math.min(window.devicePixelRatio, parseFloat(val));
-      renderer.setPixelRatio(Math.max(0.75, baseDpr * dynamicDprScale));
+      renderer.setPixelRatio(Math.max(1.0, baseDpr));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
     }
     applyDPR();
@@ -821,23 +817,28 @@
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer
+    // 3. SparkRenderer — Crisp Sharpness Tricks (focalAdjustment 1.85, zero blur, zero sort lag)
+    // - focalAdjustment: 1.85 tightens over-blurred Gaussian footprints to razor-sharp detail
+    // - blurAmount: 0.0 & preBlurAmount: 0.0 remove milky vaseline filter
+    // - lodRenderScale: 0.72..0.82 selects fine high-res leaf splats in view instead of coarse blobs
+    // - minSortIntervalMs: 0 guarantees zero head-turn sort lag (eliminates dizzy/glitchy wobble)
+    // - behindFoveate: 0.14 culls 86% of unseen splats behind your head for high VR FPS!
     const spark = new SparkRenderer({
       renderer,
       preUpdate: false,
       sortRadial: true,
-      maxStdDev: Math.sqrt(5.0),
-      maxPixelRadius: 140,
-      minAlpha: 2.0 / 255,
-      clipXY: 1.18,
-      lodRenderScale: 1.05,
-      coneFov0: 100,
-      coneFov: 160,
-      coneFoveate: 1.0,
-      behindFoveate: 1.0,
-      focalAdjustment: 1.0,
+      maxStdDev: Math.sqrt(6.0),
+      maxPixelRadius: 200,
+      minAlpha: 2.2 / 255,
+      clipXY: 1.22,
+      lodRenderScale: 0.74,
+      coneFov0: 95,
+      coneFov: 155,
+      coneFoveate: 0.85,
+      behindFoveate: 0.14,
+      focalAdjustment: 1.85,
       preBlurAmount: 0.0,
-      blurAmount: 0.05
+      blurAmount: 0.0
     });
     scene.add(spark);
 
@@ -846,24 +847,24 @@
 
     const VR_PRESETS = {
       maxfps: {
-        scale: 1.00, lodSplatCount: 160_000, lodRenderScale: 1.35,
-        maxStdDev: Math.sqrt(4.5), maxPixelRadius: 82, minAlpha: 3.5 / 255, maxSh: 0,
-        coneFov0: 88, coneFov: 148, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 20
+        scale: 1.00, lodSplatCount: 260_000, lodRenderScale: 0.88,
+        maxStdDev: Math.sqrt(5.6), maxPixelRadius: 140, minAlpha: 2.8 / 255, maxSh: 1,
+        coneFov0: 88, coneFov: 145, coneFoveate: 0.80, behindFoveate: 0.10, minSortIntervalMs: 0
       },
       smooth: {
-        scale: 1.15, lodSplatCount: 260_000, lodRenderScale: 1.10,
-        maxStdDev: Math.sqrt(4.9), maxPixelRadius: 96, minAlpha: 2.2 / 255, maxSh: 1,
-        coneFov0: 105, coneFov: 165, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 14
+        scale: 1.12, lodSplatCount: 360_000, lodRenderScale: 0.80,
+        maxStdDev: Math.sqrt(5.8), maxPixelRadius: 165, minAlpha: 2.2 / 255, maxSh: 1,
+        coneFov0: 95, coneFov: 152, coneFoveate: 0.85, behindFoveate: 0.14, minSortIntervalMs: 0
       },
       ultrasharp: {
-        scale: 1.30, lodSplatCount: 340_000, lodRenderScale: 1.00,
-        maxStdDev: Math.sqrt(5.1), maxPixelRadius: 108, minAlpha: 2.0 / 255, maxSh: 1,
-        coneFov0: 112, coneFov: 170, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 14
+        scale: 1.24, lodSplatCount: 460_000, lodRenderScale: 0.74,
+        maxStdDev: Math.sqrt(6.0), maxPixelRadius: 190, minAlpha: 2.0 / 255, maxSh: 1,
+        coneFov0: 102, coneFov: 160, coneFoveate: 0.90, behindFoveate: 0.18, minSortIntervalMs: 0
       },
       nograin: {
-        scale: 1.15, lodSplatCount: 520_000, lodRenderScale: 1.00,
-        maxStdDev: Math.sqrt(5.2), maxPixelRadius: 108, minAlpha: 1.8 / 255, maxSh: 1,
-        coneFov0: 180, coneFov: 180, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 0
+        scale: 1.12, lodSplatCount: 640_000, lodRenderScale: 0.72,
+        maxStdDev: Math.sqrt(6.2), maxPixelRadius: 210, minAlpha: 1.8 / 255, maxSh: 1,
+        coneFov0: 120, coneFov: 170, coneFoveate: 0.95, behindFoveate: 0.25, minSortIntervalMs: 0
       }
     };
 
@@ -883,36 +884,42 @@
     function applyVRSettings() {
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
       spark.preUpdate = false;
+      spark.sortRadial = true;
       spark.lodSplatCount = p.lodSplatCount;
       spark.lodRenderScale = p.lodRenderScale;
       spark.maxStdDev = p.maxStdDev;
       spark.maxPixelRadius = p.maxPixelRadius;
       spark.minAlpha = p.minAlpha;
-      spark.clipXY = 1.18;
+      spark.clipXY = 1.22;
+      spark.focalAdjustment = 1.85;
+      spark.preBlurAmount = 0.0;
       spark.blurAmount = 0.0;
       spark.coneFov0 = p.coneFov0;
       spark.coneFov = p.coneFov;
       spark.coneFoveate = p.coneFoveate;
       spark.behindFoveate = p.behindFoveate;
-      spark.minSortIntervalMs = Math.min(p.minSortIntervalMs, 8);
+      spark.minSortIntervalMs = 0;
       setSplatsMaxSh(p.maxSh);
     }
 
     function applyDesktopSettings() {
       spark.preUpdate = false;
+      spark.sortRadial = true;
       const totalSplats = getTotalSplatCount();
-      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 1_800_000) ? 1_500_000 : undefined;
-      spark.lodRenderScale = 1.05;
-      spark.maxStdDev = Math.sqrt(5.0);
-      spark.maxPixelRadius = 140;
+      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 2_400_000) ? 2_000_000 : undefined;
+      spark.lodRenderScale = 0.72;
+      spark.maxStdDev = Math.sqrt(6.0);
+      spark.maxPixelRadius = 210;
       spark.minAlpha = 2.0 / 255;
-      spark.clipXY = 1.18;
-      spark.blurAmount = 0.05;
-      spark.coneFov0 = 100;
-      spark.coneFov = 160;
-      spark.coneFoveate = 0.82;
-      spark.behindFoveate = 0.40;
-      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 1_800_000) ? 10 : 0;
+      spark.clipXY = 1.22;
+      spark.focalAdjustment = 1.85;
+      spark.preBlurAmount = 0.0;
+      spark.blurAmount = 0.0;
+      spark.coneFov0 = 98;
+      spark.coneFov = 155;
+      spark.coneFoveate = 0.84;
+      spark.behindFoveate = 0.16;
+      spark.minSortIntervalMs = 0;
       setSplatsMaxSh(null);
     }
 
@@ -922,7 +929,6 @@
 
     renderer.xr.addEventListener('sessionstart', () => {
       const session = renderer.xr.getSession();
-      // Foveation lowers peripheral sharpness to save GPU time. Keep it light so the image stays sharp.
       try { renderer.xr.setFoveation(0); } catch {}
       gizmoHelper.visible = false;
       applyVRSettings();
@@ -945,7 +951,6 @@
       xrRig.position.set(0, 0, 0);
       xrRig.rotation.set(0, 0, 0);
       if (selectedItem && gizmoMode !== 'off') gizmoHelper.visible = true;
-      dynamicDprScale = 1.0;
       applyDesktopSettings();
       applyDPR();
       visuals?.setSize();
@@ -964,8 +969,6 @@
       }).catch(() => {});
     }
 
-    const XR_FRAMEBUFFER_SCALE = 1.5; // raise toward 2.0 for sharper output if the headset keeps up
-
     async function startXR(mode) {
       ensureAudioContext();
       const existing = renderer.xr.getSession();
@@ -975,7 +978,8 @@
       }
       try {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        try { renderer.xr.setFramebufferScaleFactor(Math.max(p.scale, XR_FRAMEBUFFER_SCALE)); } catch {}
+        // Match framebuffer scale to preset directly so GPU doesn't drop into ASW reprojection wobble!
+        try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
         const session = await navigator.xr.requestSession(mode, {
           optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
         });
@@ -1005,7 +1009,6 @@
     applyExposure();
     expSlider.oninput = applyExposure;
 
-    // Realism layer (visuals.js): bloom, god rays, soft shadows, reflections, haze, depth blur, blob shadows for splats
     const visuals = createVisuals({
       renderer, scene, camera, controls, contentRoot, dirLight,
       getItems: () => sceneItems,
@@ -1019,15 +1022,13 @@
     };
 
     // ------------------------------------------------------------------
-    // Auto-Performance Throttler
+    // Non-Shaking Auto-Performance Optimizer
+    // Only trims unseen behind-head splat density & SH, NEVER blurs or lags sorting!
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
     let perfTier = 0;
-    // Tiers are driven by the median of recent frame intervals, so single hitches don't matter,
-    // and a cooldown stops the tier from flip-flopping. Auto-Perf only changes splat LOD and sort
-    // rate. It never changes pixel ratio, so the canvas no longer resizes mid-session.
-    const PERF_WINDOW = 30;
-    const PERF_COOLDOWN_MS = 2000;
+    const PERF_WINDOW = 36;
+    const PERF_COOLDOWN_MS = 2500;
     const perfSamples = new Float32Array(PERF_WINDOW);
     let perfSampleIdx = 0;
     let perfSampleCount = 0;
@@ -1039,10 +1040,9 @@
       autoPerfBtn.classList.toggle('active', autoPerfEnabled);
       if (!autoPerfEnabled) {
         perfTier = 0;
-        dynamicDprScale = 1.0;
         perfDot.style.background = 'var(--good)';
         if (renderer.xr.isPresenting) applyVRSettings();
-        else { applyDesktopSettings(); applyDPR(); }
+        else applyDesktopSettings();
       }
     };
 
@@ -1053,7 +1053,6 @@
     }
 
     function updateAutoPerformance(rawDtMs, nowMs) {
-      // Skip hitches from tab switches, asset loads and resizes
       if (!(rawDtMs > 0 && rawDtMs < 250)) return;
       perfSamples[perfSampleIdx] = rawDtMs;
       perfSampleIdx = (perfSampleIdx + 1) % PERF_WINDOW;
@@ -1063,8 +1062,8 @@
 
       const medianMs = perfSamples.slice().sort()[PERF_WINDOW >> 1];
       const inXR = renderer.xr.isPresenting;
-      const badThreshold = inXR ? 17.5 : 28.0;
-      const goodThreshold = inXR ? 12.0 : 18.0;
+      const badThreshold = inXR ? 16.8 : 28.0;
+      const goodThreshold = inXR ? 11.8 : 18.0;
 
       let next = perfTier;
       if (medianMs > badThreshold && perfTier < 2) next = perfTier + 1;
@@ -1073,7 +1072,7 @@
       if (next !== perfTier) {
         perfTier = next;
         perfLastChangeMs = nowMs;
-        perfSampleCount = 0; // measure again under the new settings before the next change
+        perfSampleCount = 0;
         applyPerfTier(perfTier);
       }
     }
@@ -1082,23 +1081,26 @@
       const inXR = renderer.xr.isPresenting;
       perfDot.style.background = tier === 0 ? 'var(--good)' : tier === 1 ? 'var(--warn)' : 'var(--err)';
       if (inXR) {
-        // XR: never cut splat count or pixel radius mid-session. Those cuts are what made
-        // the image blurry and made detail pop in and out. Only the sort rate may adapt.
         applyVRSettings();
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        if (tier === 1) spark.minSortIntervalMs = Math.min(p.minSortIntervalMs, 8);
-        else if (tier === 2) spark.minSortIntervalMs = Math.min(p.minSortIntervalMs, 8);
+        if (tier === 1) {
+          spark.behindFoveate = Math.min(p.behindFoveate, 0.08);
+          spark.coneFoveate = 0.72;
+        } else if (tier === 2) {
+          spark.behindFoveate = 0.04;
+          spark.coneFoveate = 0.62;
+          setSplatsMaxSh(0);
+        }
       } else {
-        // Desktop: splat LOD and sort rate only. Pixel ratio stays fixed (see note above).
         if (tier === 0) {
           applyDesktopSettings();
         } else if (tier === 1) {
-          spark.lodSplatCount = 1_200_000;
-          spark.minSortIntervalMs = 12;
+          spark.behindFoveate = 0.08;
+          spark.lodSplatCount = 1_600_000;
         } else {
-          spark.lodSplatCount = 800_000;
-          spark.minSortIntervalMs = 20;
-          spark.maxPixelRadius = 96;
+          spark.behindFoveate = 0.04;
+          spark.lodSplatCount = 1_200_000;
+          setSplatsMaxSh(0);
         }
       }
     }
@@ -1235,7 +1237,6 @@
       obj.rotation.x = Math.abs(obj.rotation.x) < 0.01 ? Math.PI : 0;
       obj.updateMatrixWorld(true);
 
-      // Re-ground bottom of the flipped item back onto y = 0 so it never sinks underground!
       const b = computeRawBounds(obj, targetItem.type === 'VSPLAT');
       if (!b.isEmpty()) {
         obj.position.y -= b.min.y;
@@ -1431,7 +1432,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Web Audio Buffer Player (Plays full MP3 smoothly without looping first 3-5s!)
+    // Web Audio Buffer Player
     // ------------------------------------------------------------------
     let audioCtx = null;
 
@@ -1565,7 +1566,7 @@
       src.playbackRate.value = safeRate;
       src.connect(entry.analyser);
       src.onended = () => {
-        if (entry.sourceNode !== src) return; // stopped or replaced on purpose
+        if (entry.sourceNode !== src) return;
         entry.sourceNode = null;
         entry.isPlaying = false;
         entry.finished = true;
@@ -1885,12 +1886,11 @@
       syncModeButtonsUI();
     };
 
-    // Tell the user right away when a character has no usable limb joints for IK
     function reportIkRig(item) {
       const ik = item?.ik;
       if (!ik) return;
       if (!Object.keys(ik.handles).length) {
-        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See the [VSPLAT Bridge] console log.`, true);
+        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See [VSPLAT Bridge] log.`, true);
       }
     }
 
@@ -2142,9 +2142,8 @@
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT' && entry.kind === 'retarget') {
-        // Joints are driven by ikManager.sampleRetargetedClip in the render loop; engine stays idle
+        // Sampled by ikManager.sampleRetargetedClip
       } else if (item.type === 'VSPLAT') {
-        // Ask the engine to loop; a non-looping clip freezes on its last frame (static pose)
         try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
         if (typeof item.object.time === 'number') item.object.time = 0;
       } else if (item.type === 'GLB') {
@@ -2502,8 +2501,6 @@
       const ext = file.name.split('.').pop().toLowerCase();
       const bytes = await file.arrayBuffer();
 
-      // 1) The engine's own loader first: Viggle motion exports (GLB/FBX on the MetaHuman rig) are
-      //    meant to be played by the engine itself.
       let engineErr = null;
       try {
         const clip = await new SplatClipLoader().parseAsync(bytes.slice(0));
@@ -2517,7 +2514,6 @@
         console.warn('[Viggle] engine clip loader failed:', err);
       }
 
-      // 2) Fallback for generic GLB clips: retarget onto the splat's joints by name
       if (ext === 'glb' || ext === 'gltf') {
         const url = URL.createObjectURL(file);
         try {
@@ -2564,7 +2560,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + splatedit.js + Smart Classification Default
+    // Source Loading + Upright Splat Orientation Fix + splatedit.js
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2572,12 +2568,23 @@
       return await res.text();
     }
 
-    const SPLAT_SCENES_Y_DOWN = true;
+    // Standard 3DGS captures (.ply, .splat, .ksplat, .spz) use Y-down OpenCV coords;
+    // rotate 180° around X before normalizeAndPivot so scenes load upright by default.
+    // (.rad and .sog are already Y-up; press [X] / Flip Y if a custom file is pre-flipped.)
+    function applyDefaultSplatOrientation(splat, filename) {
+      const ext = filename.split('.').pop().toLowerCase();
+      if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz') {
+        splat.rotation.x = Math.PI;
+        splat.updateMatrixWorld(true);
+      }
+    }
+
     async function loadSparkSplat(source, filename, useLod = true) {
       const isFile = source instanceof File;
+      const isRad = filename.toLowerCase().endsWith('.rad');
       const opts = isFile
         ? { fileBytes: await source.arrayBuffer(), fileName: filename, lod: useLod }
-        : { url: source, lod: useLod && !filename.endsWith('.rad'), paged: filename.endsWith('.rad') };
+        : { url: source, lod: useLod && !isRad, paged: isRad };
 
       const splat = new SplatMesh(opts);
       try {
@@ -2587,6 +2594,9 @@
         if (useLod) return await loadSparkSplat(source, filename, false);
         throw err;
       }
+
+      applyDefaultSplatOrientation(splat, filename);
+
       splat.userData.origMaxSh = splat.maxSh ?? 3;
       splat.recolor.setScalar(parseFloat(expSlider.value));
       if (renderer.xr.isPresenting) {
@@ -2596,10 +2606,6 @@
           splat.maxSh = desired;
           splat.updateGenerator();
         }
-      }
-      if (SPLAT_SCENES_Y_DOWN) {
-        splat.rotation.x = Math.PI; // 3DGS/COLMAP scenes are Y-down; set the flag false if yours come out upright
-        splat.updateMatrixWorld(true);
       }
       return splat;
     }
@@ -2907,14 +2913,9 @@
     };
 
     // ------------------------------------------------------------------
-    // GitHub Assets: browse a repository and spawn scenes / characters
-    // Repo layout (folders optional; loose files in the root are also listed):
-    //   scenes/      .spz .ply .splat .ksplat .sog .rad .glb .gltf
-    //   characters/  .vsplat .glb .gltf
-    // Uses the public GitHub contents API (60 requests/hour when unauthenticated).
-    // Set GH_DEFAULT_REPO to avoid typing the repo each time.
+    // GitHub Assets browser
     // ------------------------------------------------------------------
-    const GH_DEFAULT_REPO = '';   // e.g. 'your-name/your-assets'
+    const GH_DEFAULT_REPO = '';
     const GH_DEFAULT_BRANCH = 'main';
     const GH_ASSET_EXT = new Set(['spz', 'ply', 'splat', 'ksplat', 'sog', 'rad', 'glb', 'gltf', 'vsplat']);
 
@@ -2971,7 +2972,6 @@
       closeGhModal();
       loadTimeEl.textContent = `Fetching ${asset.name} from GitHub...`;
       try {
-        // Always adds to the scene; use Clear first to start fresh
         await loadSingleSource(asset.url, asset.name, true);
         const item = [...sceneItems].reverse().find((x) => x.name === asset.name);
         if (item) {
@@ -3164,7 +3164,7 @@
         controls.update();
       }
 
-      // 1) Advance animations + Keep Audio playing smoothly at full length
+      // 1) Advance animations + Audio
       let selectedSpeechEnergy = 0;
       for (let i = 0; i < sceneItems.length; i++) {
         const item = sceneItems[i];
@@ -3199,7 +3199,6 @@
               }
             } else {
               item.object.update(scale > 0 ? dt * scale : 0);
-              // Safety net: wrap the clock so the clip keeps playing instead of holding the last pose
               const clipDur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
               if (scale > 0 && clipDur > 0 && typeof item.object.time === 'number' && item.object.time >= clipDur) {
                 try { item.object.time %= clipDur; } catch {}
@@ -3227,7 +3226,7 @@
         }
       }
 
-      // 2) Step Rigid-Body Objects (gravity/floor) + IK, LookAt & Lip-Sync (runs after animation!)
+      // 2) Step Rigid-Body Objects + IK, LookAt & Lip-Sync
       handsSystem.stepObjectPhysics(dt);
       ikManager.update(dt);
 

@@ -4,9 +4,8 @@ import * as THREE from 'three';
 
 /**
  * WebXR Hand Tracking, Triangle-BVH Surface & Per-Phalanx Finger Collision,
- * Natural Rigid-Body Grab/Squeeze/Throw (Zero Force Field),
- * Direct Character Hand Pull/Lift, Auto-Calibrated Rigged Arms (.glb),
- * & Left-Palm Circle Tap-to-Toggle HUD
+ * Rigid-Body Grab/Squeeze/Torque/Throw, Direct Character Hand Pull/Lift,
+ * Auto-Calibrated Rigged Arms (.glb), & Left-Palm HUD Summon
  */
 export function createHandsSystem(ctx) {
   const {
@@ -121,29 +120,18 @@ export function createHandsSystem(ctx) {
     }
   }
 
-  // Left-palm HUD Button Circle (tap with right index finger to toggle toolbar!)
-  const palmCircleGroup = new THREE.Group();
-  palmCircleGroup.visible = false;
+  // Left-palm HUD summon feedback ring
   const palmRingMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.90,
+    opacity: 0.85,
     depthTest: false
   });
-  const palmRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.020, 0.029, 32), palmRingMat);
-  const palmDotMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f2fe,
-    side: THREE.DoubleSide,
-    transparent: true,
-    opacity: 0.55,
-    depthTest: false
-  });
-  const palmDotMesh = new THREE.Mesh(new THREE.CircleGeometry(0.014, 24), palmDotMat);
+  const palmRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.022, 0.032, 28), palmRingMat);
+  palmRingMesh.visible = false;
   palmRingMesh.renderOrder = 998;
-  palmDotMesh.renderOrder = 998;
-  palmCircleGroup.add(palmRingMesh, palmDotMesh);
-  scene.add(palmCircleGroup);
+  scene.add(palmRingMesh);
 
   const ctrlTouchState = {
     left: { prevPos: new THREE.Vector3(), init: false, vel: new THREE.Vector3(), delta: new THREE.Vector3(), bodyGrab: null },
@@ -202,9 +190,8 @@ export function createHandsSystem(ctx) {
       }
     },
     squeezedItems: new Map(),
-    palmTapDown: false,
-    lastPalmTapTime: 0,
-    palmFlashUntil: 0
+    palmSummonTimer: 0,
+    lastPalmSummonTime: 0
   };
 
   // ------------------------------------------------------------------
@@ -275,8 +262,6 @@ export function createHandsSystem(ctx) {
         if (!pose) continue;
         _jPos.set(pose.transform.position.x, pose.transform.position.y, pose.transform.position.z)
           .applyMatrix4(xrRig.matrixWorld);
-        _jQuat.set(pose.transform.orientation.x, pose.transform.orientation.orientation.z ? pose.transform.orientation.y : pose.transform.orientation.y, pose.transform.orientation.z, pose.transform.orientation.w)
-          .premultiply(_rigQuat);
         _jQuat.set(pose.transform.orientation.x, pose.transform.orientation.y, pose.transform.orientation.z, pose.transform.orientation.w)
           .premultiply(_rigQuat);
 
@@ -299,7 +284,7 @@ export function createHandsSystem(ctx) {
       const iRec = slot.joints.get('index-finger-tip');
       if (tRec && iRec) {
         const d = tRec.pos.distanceTo(iRec.pos);
-        slot.pinching = prevPinch[side] ? (d < 0.052) : (d < 0.036);
+        slot.pinching = prevPinch[side] ? (d < 0.052) : (d < 0.035);
       }
     }
   }
@@ -761,7 +746,7 @@ export function createHandsSystem(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 5. Rigid-Body Spin, Torque, Gravity & Throw Physics (Zero Force-Field)
+  // 5. Rigid-Body Spin, Torque, Gravity & Throw Physics ('object' class)
   // ------------------------------------------------------------------
   const hitTmp = { point: new THREE.Vector3(), normal: new THREE.Vector3(), pen: 0, item: null };
   const tmpCenter = new THREE.Vector3();
@@ -782,8 +767,8 @@ export function createHandsSystem(ctx) {
     tmpTorque.multiplyScalar(invInertia);
     if (tmpTorque.lengthSq() < 1e-4) return;
 
-    item.physics.angVel.addScaledVector(tmpTorque, 0.50);
-    if (item.physics.angVel.length() > 10) item.physics.angVel.setLength(10);
+    item.physics.angVel.addScaledVector(tmpTorque, 0.58);
+    if (item.physics.angVel.length() > 12) item.physics.angVel.setLength(12);
   }
 
   function stepObjectPhysics(dt) {
@@ -807,17 +792,17 @@ export function createHandsSystem(ctx) {
       }
 
       const minY = getObjectMinY(item);
-      if (minY > floorY + 0.004 || p.vel.y > 0.02 || p.vel.x * p.vel.x + p.vel.z * p.vel.z > 0.0025) {
+      if (minY > floorY + 0.004 || p.vel.y > 0.02 || p.vel.x * p.vel.x + p.vel.z * p.vel.z > 0.0005) {
         p.vel.y -= 9.81 * dt;
         item.object.position.addScaledVector(p.vel, dt);
         const newMinY = getObjectMinY(item);
         if (newMinY < floorY) {
           item.object.position.y += (floorY - newMinY);
-          if (p.vel.y < -0.6) p.vel.y = -p.vel.y * 0.25;
+          if (p.vel.y < -0.6) p.vel.y = -p.vel.y * 0.28;
           else p.vel.y = 0;
-          p.vel.x *= Math.exp(-dt * 11.0);
-          p.vel.z *= Math.exp(-dt * 11.0);
-          p.angVel.multiplyScalar(Math.exp(-dt * 10.0));
+          p.vel.x *= Math.exp(-dt * 7.5);
+          p.vel.z *= Math.exp(-dt * 7.5);
+          p.angVel.multiplyScalar(Math.exp(-dt * 9.0));
         } else {
           p.vel.multiplyScalar(Math.exp(-dt * 0.4));
           p.angVel.multiplyScalar(Math.exp(-dt * 1.8));
@@ -826,7 +811,7 @@ export function createHandsSystem(ctx) {
         syncInspectorInputs();
       } else {
         p.vel.set(0, 0, 0);
-        p.angVel.multiplyScalar(Math.exp(-dt * 10.0));
+        p.angVel.multiplyScalar(Math.exp(-dt * 8.0));
       }
     }
   }
@@ -834,10 +819,10 @@ export function createHandsSystem(ctx) {
   function applyContactPhysics(item, hit, vHand, handDelta, compliance, dt, gentleGrab = false) {
     if (item.isHeld) return hit.pen;
     const intoObj = hit.normal.clone().negate();
-    const handSpd = vHand.length();
-
-    // If reaching slowly or trying to grasp (gentleGrab), DO NOT launch the object away!
-    const effCompliance = gentleGrab ? Math.min(compliance, 0.16) : compliance;
+    // While the hand is closing slowly to grasp, the object must stay put (like a real
+    // grasp). The old cap let it be shoved 38% of every penetration, so it slid away
+    // before the fingers could wrap it.
+    const effCompliance = gentleGrab ? Math.min(compliance, 0.10) : compliance;
     const pushAmt = hit.pen * effCompliance;
     item.object.position.addScaledVector(intoObj, pushAmt);
 
@@ -852,32 +837,41 @@ export function createHandsSystem(ctx) {
 
     const backToHand = hit.pen * (1.0 - effCompliance) + resisted;
     const p = item.physics;
-    if (p && !gentleGrab && handSpd >= 0.72) {
+    if (p) {
       const vHandInto = vHand.dot(intoObj);
       const vObjInto = p.vel.dot(intoObj);
       let normalImp = 0;
       if (vHandInto > vObjInto) {
-        const restitution = vHandInto > 1.0 ? 0.20 * effCompliance : 0.0;
+        const restitution = (!gentleGrab && vHandInto > 0.9) ? 0.22 * effCompliance : 0.0;
         const targetV = vHandInto * (1.0 + restitution);
-        const dv = Math.min(6.5, (targetV - vObjInto) * Math.min(1.0, effCompliance * 0.95));
-        if (dv > 0.04) {
+        const dv = Math.min(8.5, (targetV - vObjInto) * Math.min(1.0, effCompliance * (gentleGrab ? 0.12 : 1.12)));
+        if (dv > 0.004) {
           p.vel.addScaledVector(intoObj, dv);
           addObjectSpin(item, hit.point, intoObj.clone().multiplyScalar(dv));
           normalImp = dv;
         }
       }
 
+      // Tangential friction & spin
       const tangentHandVel = vHand.clone().addScaledVector(intoObj, -vHand.dot(intoObj));
       const tangentObjVel = p.vel.clone().addScaledVector(intoObj, -vObjInto);
       const relTan = tangentHandVel.sub(tangentObjVel);
       const relTanLen = relTan.length();
-      if (relTanLen > 0.08) {
-        const mu = intoObj.y > 0.35 ? 0.65 : 0.38;
-        const maxFricImp = Math.max(normalImp * mu, 0.20 * effCompliance * Math.min(1.0, dt * 16));
-        const tanImp = Math.min(relTanLen * effCompliance * 0.45, maxFricImp);
+      if (relTanLen > 0.02) {
+        const mu = intoObj.y > 0.35 ? 0.72 : 0.42;
+        const maxFricImp = Math.max(normalImp * mu, 0.25 * effCompliance * Math.min(1.0, dt * 18));
+        const tanImp = Math.min(relTanLen * effCompliance * 0.55, maxFricImp);
         const tanVec = relTan.multiplyScalar(tanImp / relTanLen);
         p.vel.add(tanVec);
         addObjectSpin(item, hit.point, tanVec);
+      }
+
+      if (intoObj.y > 0.35 && vHand.y >= p.vel.y - 0.25) {
+        const grip = THREE.MathUtils.clamp((intoObj.y - 0.30) * 1.4, 0, 1);
+        const tangentDelta = handDelta.clone().addScaledVector(intoObj, -handDelta.dot(intoObj));
+        if (tangentDelta.lengthSq() > 1e-9) {
+          item.object.position.addScaledVector(tangentDelta, grip * effCompliance * 0.92);
+        }
       }
     }
     return backToHand;
@@ -900,7 +894,7 @@ export function createHandsSystem(ctx) {
       }
     }
     if (bestVel.length() > 14.0) bestVel.setLength(14.0);
-    if (bestVel.lengthSq() > 0.04) item.physics.vel.copy(bestVel);
+    if (bestVel.lengthSq() > 0.03) item.physics.vel.copy(bestVel);
 
     const first = pts[0], last = pts[pts.length - 1];
     const spanT = Math.max(0.016, (last.t - first.t) * 0.001);
@@ -954,7 +948,7 @@ export function createHandsSystem(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 6. Curl Analysis & Left-Palm Circle Tap-to-Toggle HUD
+  // 6. Curl Analysis & Anatomical Left-Palm HUD Summon
   // ------------------------------------------------------------------
   const _palmV1 = new THREE.Vector3();
   const _palmV2 = new THREE.Vector3();
@@ -1013,92 +1007,64 @@ export function createHandsSystem(ctx) {
     };
   }
 
-  function updateLeftPalmButtonCircle(leftPose, rightPose) {
+  function checkLeftPalmSummon(leftPose, dt) {
     if (!leftPose || !headPoseWorld.valid || armState.curlGrab.left.item || charBodyGrabs.left) {
-      palmCircleGroup.visible = false;
-      armState.palmTapDown = false;
+      armState.palmSummonTimer = 0;
+      palmRingMesh.visible = false;
       return;
     }
 
     _toHead.subVectors(headPoseWorld.pos, leftPose.palmCenter);
-    const distHead = _toHead.length();
-    if (distHead < 0.14 || distHead > 1.10) {
-      palmCircleGroup.visible = false;
-      armState.palmTapDown = false;
+    const dist = _toHead.length();
+    if (dist < 0.14 || dist > 0.95) {
+      armState.palmSummonTimer = 0;
+      palmRingMesh.visible = false;
       return;
     }
-    _toHead.divideScalar(distHead);
+    _toHead.divideScalar(dist);
 
     const normalDot = Math.max(leftPose.palmNormal.dot(_toHead), leftPose.palmDown.dot(_toHead));
-    const palmOpenAndVisible = normalDot > 0.30 && leftPose.curl < 0.36;
+    const palmFacingHead = normalDot > 0.48;
+    const handIsOpen = leftPose.curl < 0.24 && leftPose.thumbIndexDist > 0.040;
 
-    if (!palmOpenAndVisible) {
-      palmCircleGroup.visible = false;
-      armState.palmTapDown = false;
-      return;
-    }
+    if (palmFacingHead && handIsOpen) {
+      armState.palmSummonTimer += dt;
+      const prog = THREE.MathUtils.clamp(armState.palmSummonTimer / 0.25, 0, 1);
 
-    // Position the clickable circle 2.5cm above your left palm, oriented parallel to your palm
-    const nrm = leftPose.palmNormal.dot(_toHead) >= leftPose.palmDown.dot(_toHead)
-      ? leftPose.palmNormal
-      : leftPose.palmDown;
-    palmCircleGroup.visible = true;
-    palmCircleGroup.position.copy(leftPose.palmCenter).addScaledVector(nrm, 0.025);
-    palmCircleGroup.lookAt(palmCircleGroup.position.clone().add(nrm));
+      palmRingMesh.visible = true;
+      palmRingMesh.position.copy(leftPose.palmCenter).addScaledVector(_toHead, 0.025);
+      palmRingMesh.lookAt(headPoseWorld.pos);
+      palmRingMesh.scale.setScalar(0.75 + prog * 0.45);
+      palmRingMat.color.setHex(prog > 0.85 ? 0x22c55e : 0x38bdf8);
 
-    const now = performance.now();
-    const rIndexTip = rightPose?.slot?.joints?.get('index-finger-tip')?.pos || null;
-    let hovering = false;
-
-    if (rIndexTip) {
-      const tipDist = rIndexTip.distanceTo(palmCircleGroup.position);
-      hovering = tipDist < 0.075;
-      const touching = tipDist < 0.038;
-
-      if (touching && !armState.palmTapDown && now - armState.lastPalmTapTime > 450) {
-        armState.palmTapDown = true;
-        armState.lastPalmTapTime = now;
-        armState.palmFlashUntil = now + 260;
+      const now = performance.now();
+      if (armState.palmSummonTimer >= 0.25 && now - armState.lastPalmSummonTime > 1200) {
+        armState.lastPalmSummonTime = now;
+        armState.palmSummonTimer = 0;
         onSummonToolbar?.();
-      } else if (!touching && tipDist > 0.052) {
-        armState.palmTapDown = false;
       }
     } else {
-      armState.palmTapDown = false;
-    }
-
-    if (now < armState.palmFlashUntil) {
-      palmRingMat.color.setHex(0x22c55e);
-      palmDotMat.color.setHex(0x86efac);
-      palmCircleGroup.scale.setScalar(1.22);
-    } else if (hovering) {
-      palmRingMat.color.setHex(0xfbbf24);
-      palmDotMat.color.setHex(0xfef08a);
-      palmCircleGroup.scale.setScalar(1.12);
-    } else {
-      palmRingMat.color.setHex(0x38bdf8);
-      palmDotMat.color.setHex(0xe0f2fe);
-      palmCircleGroup.scale.setScalar(1.0);
+      armState.palmSummonTimer = Math.max(0, armState.palmSummonTimer - dt * 2.5);
+      palmRingMesh.visible = false;
     }
   }
 
   // ------------------------------------------------------------------
-  // 7. Swept Hand, Character Capsule Touch (1x/frame!), Water Ripples
+  // 7. Swept Hand, Character Capsule Touch, Water Ripples & Limb Grabbing
   // ------------------------------------------------------------------
   function buildHandProbeSet(qW, guards) {
     const palmFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(qW);
     const palmDown = new THREE.Vector3(0, -1, 0).applyQuaternion(qW);
     const palmSide = new THREE.Vector3(1, 0, 0).applyQuaternion(qW);
 
-    // Snug flesh-accurate probes (zero oversized force-field!)
     const probes = [
-      { off: palmFwd.clone().multiplyScalar(-0.16), r: 0.020, isForearm: true },
-      { off: palmFwd.clone().multiplyScalar(-0.09), r: 0.017, isForearm: true },
-      { off: new THREE.Vector3(0, 0, 0), r: 0.014, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.044).addScaledVector(palmDown, 0.006), r: 0.013, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.042).addScaledVector(palmSide, 0.025).addScaledVector(palmDown, 0.004), r: 0.011, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.042).addScaledVector(palmSide, -0.025).addScaledVector(palmDown, 0.004), r: 0.011, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.074), r: 0.010, isForearm: false }
+      { off: palmFwd.clone().multiplyScalar(-0.18), r: 0.026, isForearm: true },
+      { off: palmFwd.clone().multiplyScalar(-0.11), r: 0.023, isForearm: true },
+      { off: new THREE.Vector3(0, 0, 0), r: 0.022, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.048).addScaledVector(palmDown, 0.008), r: 0.022, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.045).addScaledVector(palmSide, 0.028).addScaledVector(palmDown, 0.006), r: 0.017, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.045).addScaledVector(palmSide, -0.028).addScaledVector(palmDown, 0.006), r: 0.017, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.080), r: 0.016, isForearm: false }
     ];
 
     if (guards && guards.length) {
@@ -1140,13 +1106,15 @@ export function createHandsSystem(ctx) {
     _waterRayOrigin.set(worldPt.x, worldPt.y + 0.14, worldPt.z);
     for (const it of getItems()) {
       if (!it.splatEdits || !it.object.visible) continue;
-      if (it.splatEdits.waters?.length) {
+      for (const w of (it.splatEdits.waters || [])) {
+        if (!w.mesh) continue;
+        // Quick height & XZ poke check
         it.splatEdits.poke(_waterRayOrigin, _waterDownDir, 0.16);
       }
     }
   }
 
-  function resolveSweptHandObstacles(side, prevVW, vW, prevQW, qW, objectCandidates, charCapsules, guards, vHand, handDelta, subDt, gentleGrab, bestCharContactOut) {
+  function resolveSweptHandObstacles(side, prevVW, vW, prevQW, qW, objectCandidates, charCapsules, guards, vHand, handDelta, subDt, gentleGrab) {
     const probesPrev = buildHandProbeSet(prevQW, guards);
     const probesCurr = buildHandProbeSet(qW, guards);
     const probeW = new THREE.Vector3();
@@ -1170,20 +1138,14 @@ export function createHandsSystem(ctx) {
             probeW.copy(vW).add(hp.off);
             closestOnSeg(probeW, cap.a, cap.b, _capClosest);
             _capDiff.subVectors(probeW, _capClosest);
-            const needR = cap.r + hp.r;
+            const needR = cap.r + hp.r + 0.012;
             const dSq = _capDiff.lengthSq();
             if (dSq < needR * needR && dSq > 1e-8) {
               const d = Math.sqrt(dSq);
               const pen = needR - d;
               const nrm = _capDiff.divideScalar(d);
-              if (bestCharContactOut && pen > bestCharContactOut.pen) {
-                bestCharContactOut.pen = pen;
-                bestCharContactOut.item = cap.item;
-                bestCharContactOut.part = cap.part;
-                bestCharContactOut.point.copy(_capClosest);
-                bestCharContactOut.normal.copy(nrm);
-              }
-              vW.addScaledVector(nrm, Math.min(0.018, pen * 0.55));
+              ikManager.collideVRHandWithCharacter(cap.item, cap.part, _capClosest, vHand, handDelta, subDt, nrm, pen);
+              vW.addScaledVector(nrm, Math.min(0.028, pen * 0.72));
             }
           }
         }
@@ -1193,21 +1155,23 @@ export function createHandsSystem(ctx) {
         const item = objectCandidates[ei];
         const col = getItemCollider(item);
         item.object.getWorldPosition(_cWPos);
-        const maxReach = col.broadR + 0.30;
+        const maxReach = col.broadR + 0.35;
         if (vW.distanceToSquared(_cWPos) > maxReach * maxReach) continue;
 
         const compliance = THREE.MathUtils.clamp(1.6 / (1.6 + col.mass), 0.10, 0.90);
-        for (let pi = 2; pi < probesCurr.length; pi++) {
+        for (let pi = 0; pi < probesCurr.length; pi++) {
           const hp = probesCurr[pi];
           probeW.copy(vW).add(hp.off);
           prevProbeW.copy(prevVW).add((probesPrev[pi] || hp).off);
           if (testObjectContactFast(probeW, hp.r, item, hitTmp, true, prevProbeW)) {
-            const prev = contacts.get(item);
-            if (!prev || hitTmp.pen > prev.pen) {
-              contacts.set(item, { point: hitTmp.point.clone(), normal: hitTmp.normal.clone(), pen: hitTmp.pen });
+            if (!hp.isForearm) {
+              const prev = contacts.get(item);
+              if (!prev || hitTmp.pen > prev.pen) {
+                contacts.set(item, { point: hitTmp.point.clone(), normal: hitTmp.normal.clone(), pen: hitTmp.pen });
+              }
             }
             const backToHand = applyContactPhysics(item, hitTmp, vHand, iter === 0 ? handDelta : zeroVecTmp, compliance, subDt, gentleGrab);
-            vW.addScaledVector(hitTmp.normal, Math.min(0.024, backToHand * (gentleGrab ? 0.35 : 0.78) + 0.0001));
+            vW.addScaledVector(hitTmp.normal, Math.min(0.032, backToHand * (gentleGrab ? 0.45 : 0.85) + 0.0001));
           }
         }
       }
@@ -1215,7 +1179,7 @@ export function createHandsSystem(ctx) {
     return contacts;
   }
 
-  // Controller proximity touch + Grip direct character limb grab
+  // Controller proximity touch + Grip direct character limb grab (outside Edit Mode!)
   const _ctrlWorldPos = new THREE.Vector3();
   const _ctrlMat = new THREE.Matrix4();
 
@@ -1272,6 +1236,7 @@ export function createHandsSystem(ctx) {
       if (st.vel.lengthSq() > 100) st.vel.setLength(10);
       st.prevPos.copy(_ctrlWorldPos);
 
+      // Direct Grip-button grab on character's hand/head/hips/foot (works even when IK handles are hidden!)
       const gripPressed = !!(src.gamepad?.buttons?.[1]?.pressed || (src.gamepad?.buttons?.[1]?.value > 0.65));
       if (!ikManager?.isIKMode?.() && ikManager?.findDirectBodyGrab) {
         if (gripPressed && !st.bodyGrab) {
@@ -1292,30 +1257,22 @@ export function createHandsSystem(ctx) {
       }
 
       if (!st.bodyGrab && charCapsules.length > 0) {
-        let bestCap = null, bestPen = 0;
-        const bestPt = new THREE.Vector3(), bestN = new THREE.Vector3();
         for (let ci = 0; ci < charCapsules.length; ci++) {
           const cap = charCapsules[ci];
           closestOnSeg(_ctrlWorldPos, cap.a, cap.b, _capClosest);
           _capDiff.subVectors(_ctrlWorldPos, _capClosest);
-          const needR = cap.r + 0.055;
+          const needR = cap.r + 0.075;
           const dSq = _capDiff.lengthSq();
           if (dSq < needR * needR && dSq > 1e-8) {
             const d = Math.sqrt(dSq);
             const pen = needR - d;
-            if (pen > bestPen) {
-              bestPen = pen;
-              bestCap = cap;
-              bestPt.copy(_capClosest);
-              bestN.copy(_capDiff).divideScalar(d);
-            }
+            const nrm = _capDiff.divideScalar(d);
+            ikManager.collideVRHandWithCharacter(cap.item, cap.part, _capClosest, st.vel, st.delta, dt, nrm, pen);
           }
-        }
-        if (bestCap) {
-          ikManager.collideVRHandWithCharacter(bestCap.item, bestCap.part, bestPt, st.vel, st.delta, dt, bestN, bestPen);
         }
       }
 
+      // Water pool ripple with controller position
       pokeWaterPoolsAtPoint(_ctrlWorldPos);
     }
   }
@@ -1324,7 +1281,7 @@ export function createHandsSystem(ctx) {
     const probes = buildHandProbeSet(qW, guards);
     const probeW = new THREE.Vector3();
     let bestPen = 0, bestHit = null;
-    for (let pi = 2; pi < probes.length; pi++) {
+    for (let pi = 3; pi < probes.length; pi++) {
       probeW.copy(vW).add(probes[pi].off);
       if (testObjectContactFast(probeW, probes[pi].r + extraRadius, item, hitTmp, true)) {
         if (hitTmp.pen > bestPen) {
@@ -1420,10 +1377,12 @@ export function createHandsSystem(ctx) {
         curl: sc.curl, thumbIndexDist: sc.thumbIndexDist
       };
 
+      // Water ripples from tracked bare hand
       pokeWaterPoolsAtPoint(rawCurl.palmCenter);
     }
 
-    updateLeftPalmButtonCircle(realPose.left, realPose.right);
+    if (realPose.left) checkLeftPalmSummon(realPose.left, dt);
+    else palmRingMesh.visible = false;
 
     const objItems = getRigidObjectItems();
     const charCapsules = gatherCharacterCapsules();
@@ -1440,7 +1399,7 @@ export function createHandsSystem(ctx) {
           }
           continue;
         }
-        const wantGrab = rp.slot.pinching || rp.curl > 0.36 || rp.thumbIndexDist < 0.042;
+        const wantGrab = rp.slot.pinching || rp.curl > 0.34 || rp.thumbIndexDist < 0.042;
         if (charBodyGrabs[side]) {
           if (!wantGrab) {
             ikManager.endGrab(charBodyGrabs[side]);
@@ -1475,18 +1434,18 @@ export function createHandsSystem(ctx) {
         continue;
       }
 
-      const isPinching = rp.slot.pinching || rp.thumbIndexDist < 0.042;
+      const isPinching = rp.slot.pinching || rp.thumbIndexDist < 0.038;
       let shouldRelease = false;
       if (g.mode === 'pinch') {
-        if (!rp.slot.pinching && rp.thumbIndexDist > 0.072 && rp.curl < 0.16) shouldRelease = true;
+        if (!rp.slot.pinching && rp.thumbIndexDist > 0.095 && rp.curl < 0.10) shouldRelease = true;
       } else {
-        if (rp.curl < 0.10 && !isPinching) shouldRelease = true;
+        if (rp.curl < 0.04 && !isPinching) shouldRelease = true;
       }
 
       if (shouldRelease) { releaseCurlGrab(side, true); continue; }
 
       g.grabBlend = Math.min(1.0, (g.grabBlend || 0) + dt * 16.0);
-      g.grabOffset.multiplyScalar(Math.exp(-Math.max(0.004, dt) * 9.0));
+      // grabOffset is held constant for the whole grip (no decay), so the object stays where it was grabbed
       rp.vWrist.copy(rp.wPos).add(g.grabOffset);
 
       if (g.item.physics) {
@@ -1520,10 +1479,10 @@ export function createHandsSystem(ctx) {
 
       const rpL = realPose.left, rpR = realPose.right;
       const curSep = rpL.wPos.distanceTo(rpR.wPos);
-      const nearL = findClosestHandToObjectHit(rpL.wPos, rpL.wQuat, armState.fingerGuards.left, item, 0.032);
-      const nearR = findClosestHandToObjectHit(rpR.wPos, rpR.wQuat, armState.fingerGuards.right, item, 0.032);
+      const nearL = findClosestHandToObjectHit(rpL.wPos, rpL.wQuat, armState.fingerGuards.left, item, 0.030);
+      const nearR = findClosestHandToObjectHit(rpR.wPos, rpR.wQuat, armState.fingerGuards.right, item, 0.030);
 
-      if (curSep > rec.restSep + 0.055 || !nearL || !nearR) {
+      if (curSep > rec.restSep + 0.05 || !nearL || !nearR) {
         rec.releaseFrames++;
         if (rec.releaseFrames >= 4) { releaseSqueezedItem(item, true); continue; }
       } else rec.releaseFrames = 0;
@@ -1560,31 +1519,26 @@ export function createHandsSystem(ctx) {
       activeSqueezedNow.add(item);
     }
 
-    // 3) Unified Continuous Swept Hand Obstacles (Zero Force-Field on Reach/Grab + Single Char Impulse/Frame!)
+    // 3) Unified Continuous Swept Hand Obstacles (Rigid Objects + Characters)
     const entContacts = new Map();
     const stepPrevPos = new THREE.Vector3();
     const stepPrevQ = new THREE.Quaternion();
     const stepCurrQ = new THREE.Quaternion();
-    const bestCharHit = { pen: 0, item: null, part: '', point: new THREE.Vector3(), normal: new THREE.Vector3() };
 
     for (const side of ['left', 'right']) {
       const rp = realPose[side];
       if (!rp || armState.curlGrab[side].item || charBodyGrabs[side]) continue;
 
-      const handSpeed = armState.handVel[side].length();
-      // Treat reaching slowly or closing fingers to grasp as gentleGrab so objects NEVER shoot away like a force field!
-      const gentleGrab = (handSpeed < 0.72) || (rp.curl > 0.10) || rp.slot.pinching || (rp.thumbIndexDist < 0.055);
+      const isClosingSlowly = (rp.curl > 0.14 && rp.curl < 0.72) || rp.slot.pinching || rp.thumbIndexDist < 0.046;
+      const gentleGrab = isClosingSlowly && armState.handVel[side].lengthSq() < 0.35;
       const candidates = objItems.filter((it) => !it.isHeld && !activeSqueezedNow.has(it));
 
       const deltaToReal = rp.wPos.clone().sub(rp.vWrist);
       const distMove = deltaToReal.length();
       const angMove = armState.prevWQuat[side].angleTo(rp.wQuat);
-      const steps = Math.max(1, Math.min(12, Math.ceil(Math.max(distMove, angMove * 0.14) / 0.008)));
+      const steps = Math.max(1, Math.min(16, Math.ceil(Math.max(distMove, angMove * 0.14) / 0.007)));
       const subHandDelta = armState.handDelta[side].clone().divideScalar(steps);
       const subDt = dt / steps;
-
-      bestCharHit.pen = 0;
-      bestCharHit.item = null;
 
       stepCurrQ.copy(armState.prevWQuat[side]);
       for (let s = 0; s < steps; s++) {
@@ -1595,7 +1549,7 @@ export function createHandsSystem(ctx) {
 
         const stepContacts = resolveSweptHandObstacles(
           side, stepPrevPos, rp.vWrist, stepPrevQ, stepCurrQ,
-          candidates, charCapsules, armState.fingerGuards[side], armState.handVel[side], subHandDelta, subDt, gentleGrab, bestCharHit
+          candidates, charCapsules, armState.fingerGuards[side], armState.handVel[side], subHandDelta, subDt, gentleGrab
         );
 
         for (const [it, hit] of stepContacts.entries()) {
@@ -1603,15 +1557,6 @@ export function createHandsSystem(ctx) {
           const prev = entContacts.get(it)[side];
           if (!prev || hit.pen > prev.pen) entContacts.get(it)[side] = hit;
         }
-      }
-
-      // Apply AT MOST ONE character touch impulse per hand per frame!
-      if (bestCharHit.item && bestCharHit.pen > 0) {
-        ikManager.collideVRHandWithCharacter(
-          bestCharHit.item, bestCharHit.part, bestCharHit.point,
-          armState.handVel[side], armState.handDelta[side], dt,
-          bestCharHit.normal, bestCharHit.pen
-        );
       }
 
       clampWristTether(rp.vWrist, rp.wPos, 0.16);
@@ -1631,8 +1576,8 @@ export function createHandsSystem(ctx) {
           if (rpR.vWrist.distanceToSquared(_cWPos) > (col.broadR + 0.25) ** 2) continue;
 
           const pair = entContacts.get(item);
-          const cL = pair?.left || findClosestHandToObjectHit(rpL.vWrist, rpL.wQuat, armState.fingerGuards.left, item, 0.012);
-          const cR = pair?.right || findClosestHandToObjectHit(rpR.vWrist, rpR.wQuat, armState.fingerGuards.right, item, 0.012);
+          const cL = pair?.left || findClosestHandToObjectHit(rpL.vWrist, rpL.wQuat, armState.fingerGuards.left, item, 0.008);
+          const cR = pair?.right || findClosestHandToObjectHit(rpR.vWrist, rpR.wQuat, armState.fingerGuards.right, item, 0.008);
           if (!cL || !cR) continue;
 
           const opposed = -cL.normal.dot(cR.normal) > 0.15;
@@ -1666,7 +1611,7 @@ export function createHandsSystem(ctx) {
       if (!rp || inEdit || armState.curlGrab[side].item || charBodyGrabs[side]) continue;
       const g = armState.curlGrab[side];
       const otherSide = side === 'left' ? 'right' : 'left';
-      const isPinchPose = rp.slot.pinching || rp.thumbIndexDist < 0.048;
+      const isPinchPose = rp.slot.pinching || rp.thumbIndexDist < 0.042;
       if (rp.curl < 0.16 && !isPinchPose) continue;
 
       const lPads = armState.localPads[side];
@@ -1689,9 +1634,12 @@ export function createHandsSystem(ctx) {
         getPadList('pinky', 'pinky-finger-tip')
       ];
 
+      // Collision keeps pads ~12mm off the surface, so grasp tests need matching slop
+      // or a resisted touch never registers as a grasp (object just gets pushed away).
+      const GRAB_SLOP = 0.014;
       const testGroup = (pts, rad, item) => {
         for (let i = pts.length - 1; i >= 0; i--) {
-          if (testObjectContactFast(pts[i], rad, item, hitTmp, true)) return hitTmp.normal.clone();
+          if (testObjectContactFast(pts[i], rad + GRAB_SLOP, item, hitTmp, true)) return hitTmp.normal.clone();
         }
         return null;
       };
@@ -1703,15 +1651,15 @@ export function createHandsSystem(ctx) {
 
         const col = getItemCollider(item);
         item.object.getWorldPosition(_cWPos);
-        if (rp.palmCenter.distanceToSquared(_cWPos) > (col.broadR + 0.25) ** 2) continue;
+        if (rp.palmCenter.distanceToSquared(_cWPos) > (col.broadR + 0.22) ** 2) continue;
 
-        const palmHit = testObjectContactFast(rp.palmCenter, 0.044, item, hitTmp, true) ? hitTmp.normal.clone() : null;
-        const thumbHit = testGroup(thumbPts, 0.026, item);
-        const indexHit = testGroup(indexPts, 0.024, item);
+        const palmHit = testObjectContactFast(rp.palmCenter, 0.042 + GRAB_SLOP, item, hitTmp, true) ? hitTmp.normal.clone() : null;
+        const thumbHit = testGroup(thumbPts, 0.022, item);
+        const indexHit = testGroup(indexPts, 0.020, item);
 
         let fingerTouches = 0, minThumbDot = 1.0, minPalmDot = 1.0;
         for (let fi = 0; fi < fingerGroups.length; fi++) {
-          const fn = fi === 0 ? indexHit : testGroup(fingerGroups[fi], 0.024, item);
+          const fn = fi === 0 ? indexHit : testGroup(fingerGroups[fi], 0.020, item);
           if (fn) {
             fingerTouches++;
             if (thumbHit) minThumbDot = Math.min(minThumbDot, thumbHit.dot(fn));
@@ -1724,14 +1672,14 @@ export function createHandsSystem(ctx) {
           const tTip = thumbPts[thumbPts.length - 1];
           const iTip = indexPts[indexPts.length - 1];
           const pinchMid = tTip.clone().add(iTip).multiplyScalar(0.5);
-          if (tTip.distanceTo(iTip) < 0.056 && testObjectContactFast(pinchMid, 0.036, item, hitTmp, true)) {
+          if (tTip.distanceTo(iTip) < 0.054 && testObjectContactFast(pinchMid, 0.030 + GRAB_SLOP, item, hitTmp, true)) {
             precisionPinch = true;
           }
         }
 
-        const opposedWrap = !!(thumbHit && fingerTouches >= 1 && (minThumbDot < 0.45 || rp.curl >= 0.26));
-        const powerPalm = !!(palmHit && fingerTouches >= 2 && (rp.curl >= 0.22 || minPalmDot < 0.70));
-        const cradleGrasp = !!(thumbHit && palmHit && fingerTouches >= 1 && rp.curl >= 0.20);
+        const opposedWrap = !!(thumbHit && fingerTouches >= 1 && (minThumbDot < 0.42 || rp.curl >= 0.28));
+        const powerPalm = !!(palmHit && fingerTouches >= 2 && (rp.curl >= 0.24 || minPalmDot < 0.65));
+        const cradleGrasp = !!(thumbHit && palmHit && fingerTouches >= 1 && rp.curl >= 0.22);
 
         if (precisionPinch || opposedWrap || powerPalm || cradleGrasp) {
           const score = (precisionPinch ? 3.2 : 0) + (palmHit ? 1.5 : 0) + (thumbHit ? 2.0 : 0) + fingerTouches;
@@ -2263,6 +2211,7 @@ export function createHandsSystem(ctx) {
     armState.root.updateMatrixWorld(true);
   }
 
+  // Swept Per-Phalanx Finger Collision Solver (stops fingers right on mesh & character surfaces!)
   const segPt = new THREE.Vector3();
   const prevSegPt = new THREE.Vector3();
   const FRACS_BASE = [0.22, 0.48, 0.74, 1.0];
@@ -2458,8 +2407,7 @@ export function createHandsSystem(ctx) {
     const charCapsules = getEditMode?.() ? [] : gatherCharacterCapsules();
     const heldItem = armState.curlGrab[rig.side].item;
     const sc = armState.smoothCurl[rig.side];
-    const handSpd = armState.handVel[rig.side].length();
-    const isGentleApproach = !heldItem && ((handSpd < 0.72) || (sc.curl > 0.10) || slot.pinching || sc.thumbIndexDist < 0.055);
+    const isClosingSlowly = !heldItem && ((sc.curl > 0.14 && sc.curl < 0.72) || slot.pinching || sc.thumbIndexDist < 0.046) && armState.handVel[rig.side].lengthSq() < 0.35;
 
     const solveAllFingersPass = (collectGuards) => {
       let maxPushPen = 0, maxPushItem = null;
@@ -2659,7 +2607,7 @@ export function createHandsSystem(ctx) {
     };
 
     const pushRes = solveAllFingersPass(!heldItem && !charBodyGrabs[rig.side]);
-    if (nearbyItems.length && pushRes.pen > 0.0008 && !heldItem) {
+    if (nearbyItems.length && pushRes.pen > 0.0006 && !heldItem) {
       let backToWrist = pushRes.pen;
       const item = pushRes.item;
       if (item && !item.isHeld) {
@@ -2667,11 +2615,11 @@ export function createHandsSystem(ctx) {
         const compliance = THREE.MathUtils.clamp(1.6 / (1.6 + col.mass), 0.10, 0.90);
         const fingerHit = { point: pushRes.pt, normal: pushRes.normal, pen: pushRes.pen };
         backToWrist = applyContactPhysics(
-          item, fingerHit, armState.handVel[rig.side], armState.handDelta[rig.side], compliance, dt, isGentleApproach
+          item, fingerHit, armState.handVel[rig.side], armState.handDelta[rig.side], compliance, dt, isClosingSlowly
         );
       }
-      if (backToWrist > 0.0008 && !isGentleApproach) {
-        const clampedPush = Math.min(0.012, backToWrist * 0.55);
+      if (backToWrist > 0.0006 && !isClosingSlowly) {
+        const clampedPush = Math.min(0.015, backToWrist * 0.65);
         targetWristW.addScaledVector(pushRes.normal, clampedPush);
         if (armState.smoothRaw[rig.side].init) clampWristTether(targetWristW, armState.smoothRaw[rig.side].pos, 0.16);
         armState.virtualWrist[rig.side].copy(targetWristW);
@@ -2903,8 +2851,7 @@ export function createHandsSystem(ctx) {
       }
       for (const it of Array.from(armState.squeezedItems.keys())) releaseSqueezedItem(it, false);
       ctrlTouchState.left.init = ctrlTouchState.right.init = false;
-      palmCircleGroup.visible = false;
-      armState.palmTapDown = false;
+      palmRingMesh.visible = false;
       headPoseWorld.valid = false;
       for (const side of ['left', 'right']) {
         handSlots[side].active = false;

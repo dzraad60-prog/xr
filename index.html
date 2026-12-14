@@ -1,3 +1,5 @@
+
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -142,17 +144,9 @@
     }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
 
-    #scenePanelToggleBtn {
-      position: fixed;
-      top: 58px;
-      left: 10px;
-      z-index: 13;
-      pointer-events: auto;
-    }
-
     #scenePanel {
       position: fixed;
-      top: 98px;
+      top: 58px;
       left: 10px;
       width: 292px;
       max-height: calc(100vh - 110px);
@@ -168,6 +162,19 @@
       transition: opacity 0.15s ease;
     }
     #scenePanel.empty { display: none; }
+
+    #showScenePanelBtn {
+      position: fixed;
+      top: 58px;
+      left: 10px;
+      z-index: 12;
+      display: none;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
 
     .panel-head {
       display: flex;
@@ -452,7 +459,7 @@
         <option value="ultrasharp">VR: Ultra HD (1.30x / 340K)</option>
         <option value="nograin">VR: Zero-Grain Full (1.15x)</option>
       </select>
-      <button id="vrArmsBtn" title="Override custom arms/hands .glb (auto-loads ./arms.glb or ./assets/arms.glb)">Arms GLB</button>
+      <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
       <button id="autoPerfBtn" class="active" title="Automatically adapt LOD & sort interval on large scenes">Auto-Perf: ON</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
@@ -477,13 +484,15 @@
     </div>
   </div>
 
-  <button id="scenePanelToggleBtn" class="primary" type="button"
-    title="Hide object and scene panel (H)" aria-expanded="true">Hide Objects</button>
+  <button id="showScenePanelBtn" title="Show Scene Objects panel">Scene ▾</button>
 
   <div id="scenePanel" class="empty">
     <div class="panel-head">
       <span>Scene Objects</span>
-      <button id="addPanelBtn" class="icon-btn primary">+ Add</button>
+      <div style="display:flex;gap:4px;">
+        <button id="addPanelBtn" class="icon-btn primary">+ Add</button>
+        <button id="hideScenePanelBtn" class="icon-btn" title="Hide Scene Objects panel">Hide</button>
+      </div>
     </div>
     <div id="objList" class="obj-list"></div>
 
@@ -542,7 +551,7 @@
         </div>
 
         <div class="anim-row">
-          <button id="bindAudioBtn" style="flex:1;" title="Bind an MP3/WAV/OGG to play full audio synced with the animation">+ Bind Audio (MP3)</button>
+          <button id="bindAudioBtn" style="flex:1;" title="Bind an MP3/WAV/OGG to play & sync with the current animation">+ Bind Audio (MP3)</button>
           <button id="playAudioBtn" class="icon-btn" style="display:none;" title="Play / Pause audio">🔊</button>
           <button id="clearAudioBtn" class="icon-btn danger" style="display:none;" title="Remove audio">✕</button>
         </div>
@@ -563,13 +572,13 @@
       <div class="formats">
         <span>.spz</span><span>.ply</span><span>.glb</span><span>.vsplat</span><span>.fbx</span><span>.splat</span><span>.mp3</span>
       </div>
-      <p>Auto-upright scenes, full MP3 lip-sync, VSPLAT+GLB IK, repo arms.glb hands, &amp; draggable VR HUD.</p>
+      <p>Classify Objects/Characters/Scenes, full IK (hands/elbows/knees/feet), hand physics, & full-length MP3 lip-sync.</p>
       <button id="dropOpenBtn" class="primary">Choose File(s)</button>
     </div>
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Drag-Bar HUD (Y/B/Palm), R-Stick Walk, 2-Pinch Walk &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk, 2-Pinch Pull Walk &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
   </div>
 
@@ -600,7 +609,8 @@
     const dropzone = document.getElementById('dropzone');
     const hud = document.getElementById('hud');
     const scenePanel = document.getElementById('scenePanel');
-    const scenePanelToggleBtn = document.getElementById('scenePanelToggleBtn');
+    const showScenePanelBtn = document.getElementById('showScenePanelBtn');
+    const hideScenePanelBtn = document.getElementById('hideScenePanelBtn');
     const objListEl = document.getElementById('objList');
     const inspectorEl = document.getElementById('inspector');
     const selTitleEl = document.getElementById('selTitle');
@@ -668,7 +678,24 @@
       toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
     }
 
-    // 1. WebGLRenderer
+    let scenePanelCollapsed = false;
+    function updateScenePanelVisibility() {
+      const hasItems = sceneItems.length > 0;
+      scenePanel.classList.toggle('empty', !hasItems);
+      scenePanel.classList.toggle('hidden', scenePanelCollapsed);
+      const hudHidden = hud.classList.contains('hidden');
+      showScenePanelBtn.style.display = (hasItems && scenePanelCollapsed && !hudHidden) ? 'inline-block' : 'none';
+    }
+    hideScenePanelBtn.onclick = () => {
+      scenePanelCollapsed = true;
+      updateScenePanelVisibility();
+    };
+    showScenePanelBtn.onclick = () => {
+      scenePanelCollapsed = false;
+      updateScenePanelVisibility();
+    };
+
+    // 1. WebGLRenderer tuned for high clarity + smooth VR frame pacing
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -706,6 +733,9 @@
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.03, 5000);
     camera.position.set(0, 1.5, 4.2);
     xrRig.add(camera);
+
+    const xrHeadWorldPos = new THREE.Vector3(0, 1.6, 0);
+    const _xrHeadMat = new THREE.Matrix4();
 
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
@@ -1102,57 +1132,6 @@
       return outBox.copy(computeRawBounds(item.object, false));
     }
 
-    // Auto-detect OpenCV Y-down splat exports (where ground/floor splats sit at the top)
-    function autoOrientSplatIfInverted(splat, filename) {
-      const packed = splat?.packedSplats;
-      if (!packed || typeof packed.getSplat !== 'function') return false;
-      const n = packed.numSplats || 0;
-      if (n < 60) return false;
-
-      const step = Math.max(1, Math.floor(n / 10000));
-      let minY = Infinity, maxY = -Infinity;
-      const ys = [];
-      for (let i = 0; i < n; i += step) {
-        const s = packed.getSplat(i);
-        if (!s || (s.opacity !== undefined && s.opacity < 0.15)) continue;
-        const y = s.center.y;
-        if (!Number.isFinite(y)) continue;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        ys.push(y);
-      }
-      const span = maxY - minY;
-      if (ys.length < 30 || span < 0.2) return false;
-
-      const BINS = 12;
-      const bins = new Int32Array(BINS);
-      let lowCount = 0, highCount = 0;
-      for (let i = 0; i < ys.length; i++) {
-        const norm = (ys[i] - minY) / span;
-        const b = Math.min(BINS - 1, Math.max(0, Math.floor(norm * BINS)));
-        bins[b]++;
-        if (norm < 0.38) lowCount++;
-        else if (norm > 0.62) highCount++;
-      }
-
-      let maxBin = 0, maxBinVal = -1;
-      for (let b = 0; b < BINS; b++) {
-        if (bins[b] > maxBinVal) { maxBinVal = bins[b]; maxBin = b; }
-      }
-
-      // If densest horizontal slab + majority of splats are near the top (OpenCV +Y down), flip 180° X
-      const ext = filename.split('.').pop().toLowerCase();
-      const likelyOpenCV = (maxBin >= 7 && highCount > lowCount * 1.28) ||
-        (ext === 'ply' && highCount > lowCount * 1.12);
-
-      if (likelyOpenCV) {
-        splat.quaternion.set(1, 0, 0, 0);
-        splat.updateMatrixWorld(true);
-        return true;
-      }
-      return false;
-    }
-
     function normalizeAndPivot(rawObj) {
       const wrapper = new THREE.Group();
       wrapper.add(rawObj);
@@ -1166,6 +1145,36 @@
       rawObj.position.y -= box.min.y;
       wrapper.updateMatrixWorld(true);
       return wrapper;
+    }
+
+    function flipSelectedOrScene() {
+      const targetItem = selectedItem || sceneItems.find((it) => it.classification === 'scene') || sceneItems[0];
+      if (!targetItem) {
+        contentRoot.rotation.x = Math.abs(contentRoot.rotation.x) < 0.01 ? Math.PI : 0;
+        frameObject(contentRoot);
+        return;
+      }
+      const obj = targetItem.object;
+      obj.rotation.x = Math.abs(obj.rotation.x) < 0.01 ? Math.PI : 0;
+      obj.updateMatrixWorld(true);
+
+      // Re-ground bottom of the flipped item back onto y = 0 so it never sinks underground!
+      const b = computeRawBounds(obj, targetItem.type === 'VSPLAT');
+      if (!b.isEmpty()) {
+        obj.position.y -= b.min.y;
+        obj.updateMatrixWorld(true);
+      }
+
+      if (targetItem.classification === 'scene') {
+        rebuildSceneCollision();
+        reClampAllCharacters();
+      } else if (targetItem.classification === 'character') {
+        clampAndMoveItem(targetItem, obj.position, true);
+      }
+      handsSystem.invalidateItemCollider(targetItem);
+      syncInspectorInputs();
+      vrToolbar?.markDirty();
+      if (!renderer.xr.isPresenting) frameObject(obj);
     }
 
     function rebuildSceneCollision() {
@@ -1345,8 +1354,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Web Audio Buffer Player + Exact Cumulative Timeline Sync
-    // (Never repeats first 5s when animation clip loops!)
+    // Web Audio Buffer Player (Plays full MP3 smoothly without 5s resets!)
     // ------------------------------------------------------------------
     let audioCtx = null;
 
@@ -1475,6 +1483,21 @@
       entry.isPlaying = true;
     }
 
+    function setAudioRateSmoothly(entry, newRate) {
+      const safeRate = THREE.MathUtils.clamp(newRate, 0.1, 4.0);
+      if (entry.audioEl) {
+        entry.audioEl.playbackRate = safeRate;
+        entry.playRate = safeRate;
+        return;
+      }
+      if (!entry.sourceNode || !audioCtx) return;
+      const curOffset = getAudioPlaybackTime(entry);
+      entry.offsetAtStart = curOffset;
+      entry.startCtxTime = audioCtx.currentTime;
+      entry.playRate = safeRate;
+      entry.sourceNode.playbackRate.setValueAtTime(safeRate, audioCtx.currentTime);
+    }
+
     function pauseAudioEntry(entry) {
       if (!entry) return;
       if (entry.audioEl) {
@@ -1504,6 +1527,19 @@
           try { URL.revokeObjectURL(entry.url); } catch {}
         }
       }
+    }
+
+    function getItemAnimationTime(item) {
+      if (!item) return 0;
+      const activeClip = item.clips[item.activeClipIdx];
+      if (!activeClip) return 0;
+      if (item.mixer) {
+        const action = item.mixer.existingAction(activeClip.clip);
+        if (action) return Math.max(0, action.time);
+      } else if (item.type === 'VSPLAT') {
+        if (typeof item.object.time === 'number') return Math.max(0, item.object.time);
+      }
+      return item.animClock || 0;
     }
 
     function getActiveAudioForItem(item) {
@@ -1539,16 +1575,19 @@
 
       if (scale > 0) {
         const hasClip = item.clips.length > 0 && item.activeClipIdx >= 0 && item.clips[item.activeClipIdx]?.audio === activeAudio;
-        // Use cumulative unwrappedAnimTime so full MP3 plays across clip loops!
-        const animTime = hasClip ? Math.max(0, item.unwrappedAnimTime || 0) : activeAudio.pausedOffset;
         const dur = activeAudio.duration || activeAudio.audioEl?.duration || 0;
-        const targetOffset = (hasClip && dur > 0) ? (animTime % dur) : activeAudio.pausedOffset;
 
-        if (!activeAudio.isPlaying || forceResyncToAnim) {
-          startAudioAtOffset(activeAudio, targetOffset, scale);
+        if (forceResyncToAnim) {
+          const startAt = hasClip
+            ? (dur > 0 ? (getItemAnimationTime(item) % dur) : 0)
+            : (activeAudio.pausedOffset || 0);
+          startAudioAtOffset(activeAudio, startAt, scale);
+        } else if (!activeAudio.isPlaying) {
+          // Resume smoothly from wherever it paused without looping back to clip start
+          startAudioAtOffset(activeAudio, activeAudio.pausedOffset || 0, scale);
         } else if (Math.abs(activeAudio.playRate - scale) > 0.01) {
-          const cur = getAudioPlaybackTime(activeAudio);
-          startAudioAtOffset(activeAudio, cur, scale);
+          // Adjust playback rate seamlessly without restarting the buffer
+          setAudioRateSmoothly(activeAudio, scale);
         }
       } else {
         pauseAudioEntry(activeAudio);
@@ -1615,13 +1654,13 @@
         if (activeClip.audio) disposeAudioEntry(activeClip.audio);
         activeClip.audio = entry;
         activeClip.audio.userPaused = false;
-        const animT = Math.max(0, selectedItem.unwrappedAnimTime || 0);
+        const animT = getItemAnimationTime(selectedItem);
         const startAt = entry.duration > 0 ? (animT % entry.duration) : 0;
         entry.pausedOffset = startAt;
         if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
           startAudioAtOffset(entry, startAt, getEffectiveTimeScale(selectedItem));
         }
-        showToast(`Synced "${file.name}" (${entry.duration.toFixed(1)}s) @ ${startAt.toFixed(1)}s`);
+        showToast(`Synced "${file.name}" (${entry.duration.toFixed(1)}s) to "${activeClip.name}"`);
       } else {
         if (selectedItem.standaloneAudio) disposeAudioEntry(selectedItem.standaloneAudio);
         selectedItem.standaloneAudio = entry;
@@ -1629,7 +1668,7 @@
         if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
           startAudioAtOffset(entry, 0, getEffectiveTimeScale(selectedItem));
         }
-        showToast(`Playing "${file.name}" (${entry.duration.toFixed(1)}s)`);
+        showToast(`Playing "${file.name}" (${entry.duration.toFixed(1)}s) on ${selectedItem.name}`);
       }
 
       loadTimeEl.textContent = `Audio ready (${entry.duration.toFixed(1)}s)`;
@@ -1655,7 +1694,7 @@
         pauseAudioEntry(a);
       } else {
         a.userPaused = false;
-        syncItemAudioPlayback(selectedItem, true);
+        syncItemAudioPlayback(selectedItem, false);
       }
       renderInspector();
       vrToolbar?.markDirty();
@@ -1690,31 +1729,6 @@
     const sceneItems = [];
     let selectedItem = null;
 
-    function getGLTFLoader() {
-      if (!gltfLoader) {
-        gltfLoader = new GLTFLoader();
-        const draco = new DRACOLoader();
-        draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/draco/gltf/');
-        gltfLoader.setDRACOLoader(draco);
-        gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-        try {
-          const ktx2 = new KTX2Loader()
-            .setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/basis/')
-            .detectSupport(renderer);
-          gltfLoader.setKTX2Loader(ktx2);
-        } catch {}
-      }
-      return gltfLoader;
-    }
-
-    async function getFBXLoader() {
-      if (!fbxLoader) {
-        const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
-        fbxLoader = new FBXLoader();
-      }
-      return fbxLoader;
-    }
-
     // ------------------------------------------------------------------
     // IK + Hands Systems (ik.js + hands.js)
     // ------------------------------------------------------------------
@@ -1728,7 +1742,7 @@
       getFloorYAt,
       getViewerWorldPos: () => {
         if (renderer.xr.isPresenting) {
-          return renderer.xr.getCamera().getWorldPosition(viewerWorldPosTmp);
+          return xrHeadWorldPos;
         }
         return camera.getWorldPosition(viewerWorldPosTmp);
       },
@@ -1743,7 +1757,7 @@
       renderer,
       xrRig,
       ikManager,
-      gltfLoader: getGLTFLoader(),
+      getGLTFLoader,
       getItems: () => sceneItems,
       getSceneBounds: () => sceneBounds,
       getFloorYAt,
@@ -1753,11 +1767,8 @@
       getContentRoot: () => contentRoot,
       getSelected: () => selectedItem,
       onToast: showToast,
-      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(false)
+      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(false, true)
     });
-
-    // Auto-load arms.glb from repository (./assets/arms.glb, ./arms.glb, etc.)
-    handsSystem.autoLoadArmsFromRepo();
 
     vrArmsBtn.onclick = () => vrArmsInput.click();
     vrArmsInput.onchange = async (e) => {
@@ -1766,10 +1777,10 @@
       if (!f) return;
       try {
         await handsSystem.loadRiggedArmsFromFile(f, getGLTFLoader());
-        showToast(`Loaded VR arms "${f.name}"`);
+        showToast(`Loaded VR hands "${f.name}"`);
       } catch (err) {
         console.error(err);
-        showToast(`Failed VR arms: ${err.message}`, true);
+        showToast(`Failed VR hands: ${err.message}`, true);
       }
     };
 
@@ -1839,6 +1850,31 @@
         scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
         pmrem.dispose();
       } catch {}
+    }
+
+    function getGLTFLoader() {
+      if (!gltfLoader) {
+        gltfLoader = new GLTFLoader();
+        const draco = new DRACOLoader();
+        draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/draco/gltf/');
+        gltfLoader.setDRACOLoader(draco);
+        gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+        try {
+          const ktx2 = new KTX2Loader()
+            .setTranscoderPath('https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/libs/basis/')
+            .detectSupport(renderer);
+          gltfLoader.setKTX2Loader(ktx2);
+        } catch {}
+      }
+      return gltfLoader;
+    }
+
+    async function getFBXLoader() {
+      if (!fbxLoader) {
+        const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
+        fbxLoader = new FBXLoader();
+      }
+      return fbxLoader;
     }
 
     function disposeObject(root) {
@@ -1917,12 +1953,12 @@
         globalTimeScale = clamped;
         for (const it of sceneItems) {
           it.playing = clamped !== 0;
-          syncItemAudioPlayback(it, false);
+          syncItemAudioPlayback(it);
         }
       } else if (selectedItem) {
         selectedItem.timeScale = clamped;
         selectedItem.playing = clamped !== 0;
-        syncItemAudioPlayback(selectedItem, false);
+        syncItemAudioPlayback(selectedItem);
       }
       syncSpeedUI();
       vrToolbar?.markDirty();
@@ -2003,24 +2039,6 @@
       syncInspectorInputs();
     }
 
-    function flipTargetY(itemOverride = null) {
-      const targetItem = itemOverride || selectedItem || sceneItems.find((x) => x.classification === 'scene');
-      const target = targetItem ? targetItem.object : contentRoot;
-      target.rotation.x = Math.abs(target.rotation.x) < 0.01 ? Math.PI : 0;
-
-      // Re-anchor bottom at Y=0 so flipping doesn't leave room underground
-      if (targetItem && targetItem.classification === 'scene') {
-        target.position.y = 0;
-        const b = computeRawBounds(target, true);
-        target.position.y -= b.min.y;
-        rebuildSceneCollision();
-        reClampAllCharacters();
-      }
-      syncInspectorInputs();
-      if (!renderer.xr.isPresenting) frameObject(target);
-      vrToolbar?.markDirty();
-    }
-
     centerObjBtn.onclick = () => snapItemToCenter(selectedItem);
     focusObjBtn.onclick = () => { if (selectedItem) frameObject(selectedItem.object); };
 
@@ -2029,7 +2047,7 @@
       if (!entry) return;
       item.activeClipIdx = idx;
       item.playing = true;
-      item.unwrappedAnimTime = 0;
+      item.animClock = 0;
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT') {
@@ -2168,7 +2186,7 @@
     }
 
     function renderScenePanel() {
-      scenePanel.classList.toggle('empty', sceneItems.length === 0);
+      updateScenePanelVisibility();
       objListEl.innerHTML = '';
 
       for (const item of sceneItems) {
@@ -2193,7 +2211,7 @@
           e.stopPropagation();
           item.object.visible = !item.object.visible;
           visBtn.textContent = item.object.visible ? '👁' : '🚫';
-          syncItemAudioPlayback(item, false);
+          syncItemAudioPlayback(item);
         };
 
         const delBtn = document.createElement('button');
@@ -2410,7 +2428,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + Auto-Flip Detection
+    // Source Loading + Smart Classification Default
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2434,8 +2452,6 @@
       }
       splat.userData.origMaxSh = splat.maxSh ?? 3;
       splat.recolor.setScalar(parseFloat(expSlider.value));
-      autoOrientSplatIfInverted(splat, filename);
-
       if (renderer.xr.isPresenting) {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
         const desired = Math.min(p.maxSh, splat.userData.origMaxSh);
@@ -2567,7 +2583,7 @@
           activeClipIdx: initialClips.length ? 0 : -1,
           playing: true,
           timeScale: 1.0,
-          unwrappedAnimTime: 0,
+          animClock: 0,
           standaloneAudio: null,
           physics: classification === 'object'
             ? { vel: new THREE.Vector3(), angVel: new THREE.Vector3(), gravity: true, enabled: true, mass: 1.5 }
@@ -2693,7 +2709,6 @@
         const a = getActiveAudioForItem(selectedItem);
         return a ? { name: a.name, playing: !!a.isPlaying } : null;
       },
-      flipSelectedOrSceneY: () => flipTargetY(null),
       getEditMode,
       setEditMode,
       getTimeScope: () => timeScope,
@@ -2711,6 +2726,7 @@
       setCollisionsEnabled,
       clampAndMoveItem,
       snapItemToCenter,
+      flipSelectedOrScene,
       getItemWorldBox,
       getSceneBounds: () => sceneBounds,
       syncInspectorInputs,
@@ -2743,7 +2759,7 @@
       if (e.key === 'Enter') handleUrl(urlInput.value);
     });
 
-    flipBtn.onclick = () => flipTargetY(null);
+    flipBtn.onclick = flipSelectedOrScene;
     frameBtn.onclick = () => frameObject(contentRoot);
     clearBtn.onclick = clearScene;
     dprSelect.onchange = applyDPR;
@@ -2767,28 +2783,21 @@
       if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files, false);
     });
 
-    function setScenePanelHidden(hidden) {
-      scenePanel.classList.toggle('hidden', hidden);
-      scenePanelToggleBtn.textContent = hidden ? 'Show Objects' : 'Hide Objects';
-      scenePanelToggleBtn.title = hidden
-        ? 'Show object and scene panel (H)'
-        : 'Hide object and scene panel (H)';
-      scenePanelToggleBtn.setAttribute('aria-expanded', String(!hidden));
-    }
-
-    scenePanelToggleBtn.onclick = () =>
-      setScenePanelHidden(!scenePanel.classList.contains('hidden'));
-
     const keys = new Set();
     window.addEventListener('keydown', (e) => {
       if (document.activeElement?.tagName === 'INPUT') return;
       const k = e.key.toLowerCase();
       keys.add(k);
       if (k === 'f') frameObject(contentRoot);
-      if (k === 'x') flipTargetY(null);
+      if (k === 'x') flipSelectedOrScene();
       if (k === 'h') {
         hud.classList.toggle('hidden');
-        setScenePanelHidden(!scenePanel.classList.contains('hidden'));
+        if (hud.classList.contains('hidden')) {
+          scenePanel.classList.add('hidden');
+          showScenePanelBtn.style.display = 'none';
+        } else {
+          updateScenePanelVisibility();
+        }
       }
       if (k === 'g') setGizmoMode('translate');
       if (k === 't') setGizmoMode('rotate');
@@ -2821,6 +2830,15 @@
       updateAutoPerformance(rawDtMs);
 
       if (inXR) {
+        const refSpace = renderer.xr.getReferenceSpace();
+        if (xrFrame && refSpace) {
+          const vp = xrFrame.getViewerPose(refSpace);
+          if (vp && vp.transform) {
+            xrRig.updateMatrixWorld(true);
+            _xrHeadMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
+            xrHeadWorldPos.setFromMatrixPosition(_xrHeadMat);
+          }
+        }
         handsSystem.update(dt, xrFrame);
         vrToolbar.update(dt, xrFrame);
       } else {
@@ -2846,7 +2864,7 @@
         controls.update();
       }
 
-      // 1) Advance animations + Keep full MP3 Audio synced cleanly
+      // 1) Advance animations + Keep Audio playing smoothly at full length
       let selectedSpeechEnergy = 0;
       for (let i = 0; i < sceneItems.length; i++) {
         const item = sceneItems[i];
@@ -2854,7 +2872,12 @@
         const scale = getEffectiveTimeScale(item);
 
         if (item.clips.length > 0 && scale !== 0) {
-          item.unwrappedAnimTime = Math.max(0, (item.unwrappedAnimTime || 0) + dt * scale);
+          item.animClock = (item.animClock || 0) + dt * scale;
+          const dur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
+          if (dur > 0) {
+            while (item.animClock < 0) item.animClock += dur;
+            while (item.animClock >= dur) item.animClock -= dur;
+          }
         }
 
         if (item.mixer) {
@@ -2891,7 +2914,7 @@
         }
       }
 
-      // 2) Step Rigid-Body Objects + Character IK/Balance/LipSync
+      // 2) Step Rigid-Body Objects (gravity/floor) + IK, LookAt & Lip-Sync (runs after animation!)
       handsSystem.stepObjectPhysics(dt);
       ikManager.update(dt);
 

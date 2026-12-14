@@ -1,10 +1,9 @@
 import * as THREE from 'three';
 
 /**
- * WebXR Hand Tracking, Auto-Calibrated Rigged Arms (.glb from repo),
+ * WebXR Hand Tracking, Auto-Calibrated Rigged Arms (.glb),
  * Swept Hand/Finger Collisions, Rigid-Body Grab/Squeeze/Throw,
- * & Character Capsule Touch (VSPLAT + GLB)
- * Adapted cleanly from hands.txt
+ * Left-Palm HUD Summon & Realistic Character Capsule Touch (VSPLAT + GLB)
  */
 export function createHandsSystem(ctx) {
   const {
@@ -13,6 +12,7 @@ export function createHandsSystem(ctx) {
     xrRig,
     ikManager,
     gltfLoader,
+    getGLTFLoader,
     getItems,
     getFloorYAt,
     clampAndMoveItem,
@@ -21,6 +21,50 @@ export function createHandsSystem(ctx) {
     onToast,
     onSummonToolbar
   } = ctx;
+
+  let internalGltfLoader = gltfLoader || null;
+  async function resolveGltfLoader() {
+    if (internalGltfLoader) return internalGltfLoader;
+    if (typeof getGLTFLoader === 'function') {
+      internalGltfLoader = getGLTFLoader();
+      return internalGltfLoader;
+    }
+    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+    internalGltfLoader = new GLTFLoader();
+    return internalGltfLoader;
+  }
+
+  // ------------------------------------------------------------------
+  // 0. Exact Zero-Lag Viewer Head Pose (XRFrame -> World Space)
+  // ------------------------------------------------------------------
+  const headPoseWorld = {
+    pos: new THREE.Vector3(),
+    quat: new THREE.Quaternion(),
+    valid: false
+  };
+  const _vpMat = new THREE.Matrix4();
+  const _vpScale = new THREE.Vector3();
+
+  function refreshViewerHeadPose(xrFrame) {
+    const refSpace = renderer.xr.getReferenceSpace();
+    if (xrFrame && refSpace) {
+      const vp = xrFrame.getViewerPose(refSpace);
+      if (vp && vp.transform) {
+        xrRig.updateMatrixWorld(true);
+        _vpMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
+        _vpMat.decompose(headPoseWorld.pos, headPoseWorld.quat, _vpScale);
+        headPoseWorld.valid = true;
+        return;
+      }
+    }
+    const xrCam = renderer.xr.getCamera();
+    if (xrCam) {
+      xrCam.updateMatrixWorld(true);
+      xrCam.getWorldPosition(headPoseWorld.pos);
+      xrCam.getWorldQuaternion(headPoseWorld.quat);
+      if (headPoseWorld.pos.lengthSq() > 1e-6) headPoseWorld.valid = true;
+    }
+  }
 
   // ------------------------------------------------------------------
   // 1. WebXR Joint Maps & Procedural Fallback Visuals
@@ -53,7 +97,7 @@ export function createHandsSystem(ctx) {
   }
   const handSlots = { left: makeHandSlot(), right: makeHandSlot() };
 
-  // Small fallback joint spheres (only shown if no arms.glb is loaded AND hand is tracked)
+  // Fallback joint spheres (shown when no arms.glb is loaded and bare hands are tracked)
   const procHandGroup = new THREE.Group();
   scene.add(procHandGroup);
   const jointGeo = new THREE.SphereGeometry(0.0065, 8, 8);
@@ -73,7 +117,20 @@ export function createHandsSystem(ctx) {
     }
   }
 
-  // Controller fallback touch state (when user is holding controllers instead of bare hands)
+  // Left-palm HUD summon feedback ring
+  const palmRingMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+    depthTest: false
+  });
+  const palmRingMesh = new THREE.Mesh(new THREE.RingGeometry(0.022, 0.032, 28), palmRingMat);
+  palmRingMesh.visible = false;
+  palmRingMesh.renderOrder = 998;
+  scene.add(palmRingMesh);
+
+  // Controller fallback touch state
   const ctrlTouchState = {
     left: { prevPos: new THREE.Vector3(), init: false, vel: new THREE.Vector3(), delta: new THREE.Vector3() },
     right: { prevPos: new THREE.Vector3(), init: false, vel: new THREE.Vector3(), delta: new THREE.Vector3() }
@@ -134,7 +191,7 @@ export function createHandsSystem(ctx) {
   };
 
   // ------------------------------------------------------------------
-  // 2. Adaptive Micro-Jitter Filters (from hands.txt)
+  // 2. Adaptive Micro-Jitter Filters
   // ------------------------------------------------------------------
   function adaptiveFilterAngle(prevVal, targetVal, dt, minHz = 15, maxHz = 72) {
     if (prevVal === undefined || !Number.isFinite(prevVal)) return targetVal;
@@ -223,8 +280,7 @@ export function createHandsSystem(ctx) {
       const iRec = slot.joints.get('index-finger-tip');
       if (tRec && iRec) {
         const d = tRec.pos.distanceTo(iRec.pos);
-        // Hysteresis prevents accidental drop during 2-pinch walk/resize
-        slot.pinching = prevPinch[side] ? (d < 0.050) : (d < 0.034);
+        slot.pinching = prevPinch[side] ? (d < 0.052) : (d < 0.035);
       }
     }
   }
@@ -566,12 +622,36 @@ export function createHandsSystem(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 6. Curl Analysis & Open Left-Palm Summon
+  // 6. Curl Analysis & Anatomical Left-Palm HUD Summon
   // ------------------------------------------------------------------
+  const _palmV1 = new THREE.Vector3();
+  const _palmV2 = new THREE.Vector3();
+  const _palmNormal = new THREE.Vector3();
+  const _toHead = new THREE.Vector3();
+
   function computeAngleCurl(slot, wristPos, wristQuat) {
     const palmFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(wristQuat);
     const palmDown = new THREE.Vector3(0, -1, 0).applyQuaternion(wristQuat);
     const palmCenter = wristPos.clone().addScaledVector(palmFwd, 0.062).addScaledVector(palmDown, 0.015);
+
+    // Anatomical palm normal using metacarpals (works reliably across all WebXR runtimes)
+    const jW = slot.joints.get('wrist');
+    const jIdxM = slot.joints.get('index-finger-metacarpal');
+    const jPnkM = slot.joints.get('pinky-finger-metacarpal');
+    const jMidM = slot.joints.get('middle-finger-metacarpal');
+    if (jW && jIdxM && jPnkM) {
+      _palmV1.subVectors(jIdxM.pos, jW.pos);
+      _palmV2.subVectors(jPnkM.pos, jW.pos);
+      _palmNormal.crossVectors(_palmV1, _palmV2);
+      if (_palmNormal.lengthSq() > 1e-6) {
+        _palmNormal.normalize();
+        if (jMidM) palmCenter.copy(jMidM.pos);
+      } else {
+        _palmNormal.copy(palmDown);
+      }
+    } else {
+      _palmNormal.copy(palmDown);
+    }
 
     let sum = 0, cnt = 0;
     const vPalm = new THREE.Vector3(), vFing = new THREE.Vector3();
@@ -592,40 +672,56 @@ export function createHandsSystem(ctx) {
     const jIndex = slot.joints.get('index-finger-tip');
     if (jThumb && jIndex) thumbIndexDist = jThumb.pos.distanceTo(jIndex.pos);
 
-    return { curl: cnt ? sum / cnt : 0, thumbIndexDist, palmCenter, palmFwd, palmDown };
+    return {
+      curl: cnt ? sum / cnt : 0,
+      thumbIndexDist,
+      palmCenter,
+      palmFwd,
+      palmDown,
+      palmNormal: _palmNormal.clone()
+    };
   }
 
-  const _headP = new THREE.Vector3();
-  const _toHead = new THREE.Vector3();
   function checkLeftPalmSummon(leftPose, dt) {
-    if (!leftPose || armState.curlGrab.left.item) {
+    if (!leftPose || !headPoseWorld.valid || armState.curlGrab.left.item) {
       armState.palmSummonTimer = 0;
+      palmRingMesh.visible = false;
       return;
     }
-    const xrCam = renderer.xr.getCamera();
-    if (!xrCam) return;
-    xrCam.getWorldPosition(_headP);
-    _toHead.subVectors(_headP, leftPose.palmCenter);
+
+    _toHead.subVectors(headPoseWorld.pos, leftPose.palmCenter);
     const dist = _toHead.length();
-    if (dist < 0.14 || dist > 0.90) {
+    if (dist < 0.14 || dist > 0.95) {
       armState.palmSummonTimer = 0;
+      palmRingMesh.visible = false;
       return;
     }
     _toHead.divideScalar(dist);
 
-    const palmFacingHead = leftPose.palmDown.dot(_toHead) > 0.58;
-    const handIsOpen = leftPose.curl < 0.18 && leftPose.thumbIndexDist > 0.05;
+    // Check anatomical left palm normal (or fallback palmDown) facing toward your eyes
+    const normalDot = Math.max(leftPose.palmNormal.dot(_toHead), leftPose.palmDown.dot(_toHead));
+    const palmFacingHead = normalDot > 0.48;
+    const handIsOpen = leftPose.curl < 0.24 && leftPose.thumbIndexDist > 0.040;
 
     if (palmFacingHead && handIsOpen) {
       armState.palmSummonTimer += dt;
+      const prog = THREE.MathUtils.clamp(armState.palmSummonTimer / 0.25, 0, 1);
+
+      palmRingMesh.visible = true;
+      palmRingMesh.position.copy(leftPose.palmCenter).addScaledVector(_toHead, 0.025);
+      palmRingMesh.lookAt(headPoseWorld.pos);
+      palmRingMesh.scale.setScalar(0.75 + prog * 0.45);
+      palmRingMat.color.setHex(prog > 0.85 ? 0x22c55e : 0x38bdf8);
+
       const now = performance.now();
-      if (armState.palmSummonTimer > 0.25 && now - armState.lastPalmSummonTime > 1500) {
+      if (armState.palmSummonTimer >= 0.25 && now - armState.lastPalmSummonTime > 1200) {
         armState.lastPalmSummonTime = now;
         armState.palmSummonTimer = 0;
         onSummonToolbar?.();
       }
     } else {
-      armState.palmSummonTimer = Math.max(0, armState.palmSummonTimer - dt * 2.0);
+      armState.palmSummonTimer = Math.max(0, armState.palmSummonTimer - dt * 2.5);
+      palmRingMesh.visible = false;
     }
   }
 
@@ -640,11 +736,11 @@ export function createHandsSystem(ctx) {
     const probes = [
       { off: palmFwd.clone().multiplyScalar(-0.18), r: 0.026, isForearm: true },
       { off: palmFwd.clone().multiplyScalar(-0.11), r: 0.023, isForearm: true },
-      { off: new THREE.Vector3(0, 0, 0), r: 0.022, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.048).addScaledVector(palmDown, 0.008), r: 0.021, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.045).addScaledVector(palmSide, 0.028).addScaledVector(palmDown, 0.006), r: 0.016, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.045).addScaledVector(palmSide, -0.028).addScaledVector(palmDown, 0.006), r: 0.016, isForearm: false },
-      { off: palmFwd.clone().multiplyScalar(0.078), r: 0.015, isForearm: false }
+      { off: new THREE.Vector3(0, 0, 0), r: 0.024, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.048).addScaledVector(palmDown, 0.008), r: 0.024, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.045).addScaledVector(palmSide, 0.028).addScaledVector(palmDown, 0.006), r: 0.018, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.045).addScaledVector(palmSide, -0.028).addScaledVector(palmDown, 0.006), r: 0.018, isForearm: false },
+      { off: palmFwd.clone().multiplyScalar(0.082), r: 0.017, isForearm: false }
     ];
 
     if (guards && guards.length) {
@@ -695,19 +791,19 @@ export function createHandsSystem(ctx) {
       if (charCapsules.length > 0 && !getEditMode()) {
         for (let ci = 0; ci < charCapsules.length; ci++) {
           const cap = charCapsules[ci];
-          for (let pi = 3; pi < probesCurr.length; pi++) {
+          for (let pi = 2; pi < probesCurr.length; pi++) {
             const hp = probesCurr[pi];
             probeW.copy(vW).add(hp.off);
             closestOnSeg(probeW, cap.a, cap.b, _capClosest);
             _capDiff.subVectors(probeW, _capClosest);
-            const needR = cap.r + hp.r;
+            const needR = cap.r + hp.r + 0.012;
             const dSq = _capDiff.lengthSq();
             if (dSq < needR * needR && dSq > 1e-8) {
               const d = Math.sqrt(dSq);
               const pen = needR - d;
               const nrm = _capDiff.divideScalar(d);
-              ikManager.collideVRHandWithCharacter(cap.item, cap.part, _capClosest, vHand, handDelta, subDt);
-              vW.addScaledVector(nrm, Math.min(0.025, pen * 0.72));
+              ikManager.collideVRHandWithCharacter(cap.item, cap.part, _capClosest, vHand, handDelta, subDt, nrm, pen);
+              vW.addScaledVector(nrm, Math.min(0.028, pen * 0.72));
             }
           }
         }
@@ -740,27 +836,37 @@ export function createHandsSystem(ctx) {
     return contacts;
   }
 
-  // Controller proximity touch against character capsules when using controllers instead of bare hands
+  // Controller touch against character capsules (using real XR inputSource handedness & grip poses!)
   const _ctrlWorldPos = new THREE.Vector3();
   const _ctrlMat = new THREE.Matrix4();
-  function stepControllerCharacterTouch(leftHandActive, rightHandActive, dt) {
+
+  function stepControllerCharacterTouch(xrFrame, leftHandActive, rightHandActive, dt) {
     if (getEditMode() || !ikManager?.getCharacterBodyCapsules) return;
     const session = renderer.xr.getSession();
-    if (!session) return;
+    const refSpace = renderer.xr.getReferenceSpace();
+    if (!session || !xrFrame || !refSpace) return;
+
     const charCapsules = gatherCharacterCapsules();
     if (!charCapsules.length) return;
 
-    for (let idx = 0; idx < 2; idx++) {
-      const side = idx === 0 ? 'left' : 'right';
-      if ((idx === 0 && leftHandActive) || (idx === 1 && rightHandActive)) {
+    xrRig.updateMatrixWorld(true);
+
+    for (const src of session.inputSources) {
+      if (src.hand) continue;
+      const side = src.handedness === 'left' ? 'left' : (src.handedness === 'right' ? 'right' : null);
+      if (!side) continue;
+      if ((side === 'left' && leftHandActive) || (side === 'right' && rightHandActive)) {
         ctrlTouchState[side].init = false;
         continue;
       }
-      const ctrl = renderer.xr.getController(idx);
-      if (!ctrl) continue;
-      ctrl.updateMatrixWorld(true);
-      _ctrlWorldPos.setFromMatrixPosition(ctrl.matrixWorld);
-      if (_ctrlWorldPos.lengthSq() < 1e-6) continue;
+
+      const space = src.gripSpace || src.targetRaySpace;
+      if (!space) continue;
+      const pose = xrFrame.getPose(space, refSpace);
+      if (!pose) continue;
+
+      _ctrlMat.fromArray(pose.transform.matrix).premultiply(xrRig.matrixWorld);
+      _ctrlWorldPos.setFromMatrixPosition(_ctrlMat);
 
       const st = ctrlTouchState[side];
       if (!st.init) {
@@ -779,9 +885,13 @@ export function createHandsSystem(ctx) {
         const cap = charCapsules[ci];
         closestOnSeg(_ctrlWorldPos, cap.a, cap.b, _capClosest);
         _capDiff.subVectors(_ctrlWorldPos, _capClosest);
-        const needR = cap.r + 0.065;
-        if (_capDiff.lengthSq() < needR * needR) {
-          ikManager.collideVRHandWithCharacter(cap.item, cap.part, _capClosest, st.vel, st.delta, dt);
+        const needR = cap.r + 0.080;
+        const dSq = _capDiff.lengthSq();
+        if (dSq < needR * needR && dSq > 1e-8) {
+          const d = Math.sqrt(dSq);
+          const pen = needR - d;
+          const nrm = _capDiff.divideScalar(d);
+          ikManager.collideVRHandWithCharacter(cap.item, cap.part, _capClosest, st.vel, st.delta, dt, nrm, pen);
         }
       }
     }
@@ -878,12 +988,14 @@ export function createHandsSystem(ctx) {
 
       realPose[side] = {
         slot, wPos, wQuat, vWrist: armState.virtualWrist[side],
-        palmCenter: rawCurl.palmCenter, palmFwd: rawCurl.palmFwd, palmDown: rawCurl.palmDown,
+        palmCenter: rawCurl.palmCenter, palmFwd: rawCurl.palmFwd,
+        palmDown: rawCurl.palmDown, palmNormal: rawCurl.palmNormal,
         curl: sc.curl, thumbIndexDist: sc.thumbIndexDist
       };
     }
 
     if (realPose.left) checkLeftPalmSummon(realPose.left, dt);
+    else palmRingMesh.visible = false;
 
     const objItems = getRigidObjectItems();
     const charCapsules = gatherCharacterCapsules();
@@ -1137,8 +1249,7 @@ export function createHandsSystem(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 8. Rigged Arms (.glb) Auto-Calibration, 2-Bone Arm IK & Finger Solver
-  //    (Full hands.txt solver so arms never spawn giant or static!)
+  // 8. Rigged Arms (.glb) Auto-Calibration, Shoulder Anchor & Finger Solver
   // ------------------------------------------------------------------
   function detectSide(name) {
     const s = String(name || '');
@@ -1414,6 +1525,7 @@ export function createHandsSystem(ctx) {
     }
   }
 
+  // Only report true if actual vertices are bound to spine/chest/torso bones
   function detectConnectedTorsoMesh(root, rigL, rigR) {
     if (!rigL?.upperArm || !rigR?.upperArm) return false;
     const torsoBones = new Set();
@@ -1424,13 +1536,37 @@ export function createHandsSystem(ctx) {
       }
     });
     if (!torsoBones.size) return false;
-    let hasVerts = false;
+
+    let hasTorsoVerts = false;
     root.traverse((m) => {
-      if (hasVerts || !m.isMesh) return;
-      if (m.parent?.isBone && torsoBones.has(m.parent)) { hasVerts = true; return; }
-      if (m.isSkinnedMesh && m.skeleton && m.geometry?.attributes?.skinIndex) hasVerts = true;
+      if (hasTorsoVerts || !m.isMesh) return;
+      if (m.parent?.isBone && torsoBones.has(m.parent)) {
+        hasTorsoVerts = true;
+        return;
+      }
+      if (m.isSkinnedMesh && m.skeleton && m.geometry?.attributes?.skinIndex && m.geometry?.attributes?.skinWeight) {
+        const idxAttr = m.geometry.attributes.skinIndex;
+        const wAttr = m.geometry.attributes.skinWeight;
+        const torsoIndices = new Set();
+        m.skeleton.bones.forEach((b, idx) => {
+          if (torsoBones.has(b)) torsoIndices.add(idx);
+        });
+        if (torsoIndices.size === 0) return;
+
+        const step = Math.max(1, Math.floor(idxAttr.count / 1200));
+        for (let v = 0; v < idxAttr.count; v += step) {
+          for (let k = 0; k < 4; k++) {
+            const bi = idxAttr.getComponent(v, k);
+            const bw = wAttr.getComponent(v, k);
+            if (bw > 0.15 && torsoIndices.has(bi)) {
+              hasTorsoVerts = true;
+              return;
+            }
+          }
+        }
+      }
     });
-    return hasVerts;
+    return hasTorsoVerts;
   }
 
   const tmpP = new THREE.Vector3(), tmpParentQ = new THREE.Quaternion(), tmpTargetQ = new THREE.Quaternion();
@@ -1487,6 +1623,7 @@ export function createHandsSystem(ctx) {
     if (rig.upperArm) rig.upperArm.scale.copy(rig.restUpperScale);
     if (rig.foreArm) rig.foreArm.scale.copy(rig.restForeScale);
 
+    // Exact user shoulder anchor in world space
     tmpShoulder.copy(headPos)
       .addScaledVector(bodyRight, sideSign * 0.185)
       .addScaledVector(bodyFwd, -0.04);
@@ -1607,7 +1744,7 @@ export function createHandsSystem(ctx) {
     const wristFwdW = new THREE.Vector3(0, 0, -1).applyQuaternion(wristQ).normalize();
     const smoothF = armState.smoothFingers[rig.side];
     const angleState = armState.fingerAngles[rig.side];
-    const pCur = new THREE.Vector3(), qRot = new THREE.Quaternion();
+    const qRot = new THREE.Quaternion();
 
     for (const [fKey, bones] of Object.entries(rig.fingers)) {
       const chain = XR_CHAINS_4[fKey];
@@ -1762,7 +1899,7 @@ export function createHandsSystem(ctx) {
     armState.rigs = { left: rigL, right: rigR };
     armState.hasConnectedTorso = detectConnectedTorsoMesh(root, rigL, rigR);
 
-    if (armState.hasConnectedTorso && rigL?.upperArm && rigR?.upperArm) {
+    if (rigL?.upperArm && rigR?.upperArm) {
       root.updateMatrixWorld(true);
       const pL = new THREE.Vector3(), pR = new THREE.Vector3();
       rigL.upperArm.getWorldPosition(pL);
@@ -1774,7 +1911,7 @@ export function createHandsSystem(ctx) {
   }
 
   async function autoLoadArmsFromRepo() {
-    if (armState.loading || armState.loaded || !gltfLoader) return;
+    if (armState.loading || armState.loaded) return;
     armState.loading = true;
     const candidates = [
       './assets/arms.glb',
@@ -1785,11 +1922,12 @@ export function createHandsSystem(ctx) {
       './hands.glb'
     ];
     try {
+      const loader = await resolveGltfLoader();
       for (const url of candidates) {
         try {
           const res = await fetch(url, { method: 'HEAD' });
           if (!res.ok) continue;
-          const gltf = await gltfLoader.loadAsync(url);
+          const gltf = await loader.loadAsync(url);
           installLoadedArmsGltf(gltf, url);
           onToast?.(`Auto-loaded VR Arms from ${url}`);
           break;
@@ -1803,7 +1941,8 @@ export function createHandsSystem(ctx) {
   async function loadRiggedArmsFromFile(file, loader) {
     const url = URL.createObjectURL(file);
     try {
-      const gltf = await (loader || gltfLoader).loadAsync(url);
+      const activeLoader = loader || await resolveGltfLoader();
+      const gltf = await activeLoader.loadAsync(url);
       installLoadedArmsGltf(gltf, file.name);
     } finally {
       URL.revokeObjectURL(url);
@@ -1811,18 +1950,18 @@ export function createHandsSystem(ctx) {
   }
 
   function driveCustomArms(leftActive, rightActive, dt) {
-    if (!armState.loaded || !armState.root) return;
+    if (!armState.loaded || !armState.root || !headPoseWorld.valid) {
+      if (armState.root) armState.root.visible = false;
+      return;
+    }
     const anyActive = leftActive || rightActive;
-    // CRITICAL: Keep arms hidden unless hands are actively tracked in VR!
     armState.root.visible = anyActive;
     armState.sideMeshes.left.forEach((m) => { m.visible = leftActive; });
     armState.sideMeshes.right.forEach((m) => { m.visible = rightActive; });
     if (!anyActive) return;
 
-    const xrCam = renderer.xr.getCamera();
-    const headPos = xrCam.getWorldPosition(new THREE.Vector3());
-    const headQuat = xrCam.getWorldQuaternion(new THREE.Quaternion());
-    const hf = new THREE.Vector3(0, 0, -1).applyQuaternion(headQuat);
+    const headPos = headPoseWorld.pos;
+    const hf = new THREE.Vector3(0, 0, -1).applyQuaternion(headPoseWorld.quat);
 
     if (Math.hypot(hf.x, hf.z) > 0.25) {
       const targetYaw = Math.atan2(-hf.x, -hf.z);
@@ -1838,12 +1977,15 @@ export function createHandsSystem(ctx) {
     tmpFwd.set(-Math.sin(armState.bodyYaw), 0, -Math.cos(armState.bodyYaw)).normalize();
     tmpRight.set(Math.cos(armState.bodyYaw), 0, -Math.sin(armState.bodyYaw)).normalize();
 
+    // ALWAYS anchor root cleanly at user's shoulders (never at world 0,0,0 on top of the character!)
+    armState.root.rotation.set(0, armState.bodyYaw, 0);
     if (armState.hasConnectedTorso) {
-      armState.root.rotation.set(0, armState.bodyYaw, 0);
       const rotMid = armState.torsoShoulderLocalMid.clone().multiply(armState.root.scale).applyEuler(armState.root.rotation);
       armState.root.position.set(headPos.x, headPos.y - 0.21, headPos.z).addScaledVector(tmpFwd, -0.04).sub(rotMid);
-      armState.root.updateMatrixWorld(true);
+    } else {
+      armState.root.position.set(headPos.x, headPos.y - 0.21, headPos.z).addScaledVector(tmpFwd, -0.04);
     }
+    armState.root.updateMatrixWorld(true);
 
     if (leftActive && armState.rigs.left) {
       solveCustomArmAndFingers(armState.rigs.left, handSlots.left, armState.virtualWrist.left, tmpRight, tmpFwd, headPos, dt);
@@ -1882,12 +2024,13 @@ export function createHandsSystem(ctx) {
   }
 
   function update(dt, xrFrame) {
+    refreshViewerHeadPose(xrFrame);
     refreshHandSlotsFromXR(xrFrame);
     const leftActive = isHandActivelyTracked('left');
     const rightActive = isHandActivelyTracked('right');
 
     stepPhysicsHands(leftActive, rightActive, dt);
-    stepControllerCharacterTouch(leftActive, rightActive, dt);
+    stepControllerCharacterTouch(xrFrame, leftActive, rightActive, dt);
     updateProceduralHandVisuals(leftActive, rightActive);
     driveCustomArms(leftActive, rightActive, dt);
   }
@@ -1922,6 +2065,8 @@ export function createHandsSystem(ctx) {
       releaseCurlGrab('right', false);
       for (const it of Array.from(armState.squeezedItems.keys())) releaseSqueezedItem(it, false);
       ctrlTouchState.left.init = ctrlTouchState.right.init = false;
+      palmRingMesh.visible = false;
+      headPoseWorld.valid = false;
       for (const side of ['left', 'right']) {
         handSlots[side].active = false;
         for (const m of procVisuals[side].values()) m.visible = false;

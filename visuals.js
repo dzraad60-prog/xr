@@ -520,6 +520,7 @@ function analyzeCube(tex, env) {
 // ---------------------------------------------------------------------------------------------
 export function createVisuals(ctx) {
   const { renderer, scene, camera, controls, contentRoot, dirLight } = ctx;
+  const getViewerWorldPos = typeof ctx.getViewerWorldPos === 'function' ? ctx.getViewerWorldPos : null;
   const maxEffectPR = ctx.maxEffectPixelRatio ?? DEFAULT_MAX_EFFECT_PR;
   const canvas = renderer.domElement;
 
@@ -1198,7 +1199,12 @@ export function createVisuals(ctx) {
     const inXR = renderer.xr.isPresenting;
     const viewCamera = inXR ? renderer.xr.getCamera(camera) : camera;
     viewCamera.updateMatrixWorld(true);
-    viewCamera.getWorldPosition(lens.position);
+    const liveViewerPos = getViewerWorldPos?.();
+    if (liveViewerPos && Number.isFinite(liveViewerPos.x) && Number.isFinite(liveViewerPos.y) && Number.isFinite(liveViewerPos.z)) {
+      lens.position.copy(liveViewerPos);
+    } else {
+      viewCamera.getWorldPosition(lens.position);
+    }
     viewCamera.getWorldQuaternion(lens.quaternion);
     lens.scale.setScalar(THREE.MathUtils.clamp(camera.far * 0.4, 2, 30));
     const u = lensMat.uniforms;

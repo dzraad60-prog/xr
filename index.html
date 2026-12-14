@@ -880,9 +880,9 @@
 
     const VR_PRESETS = {
       maxfps:     { scale: 1.00, foveation: 0.75, maxSh: 1 },
-      smooth:     { scale: 1.05, foveation: 0.65, maxSh: 1 },
-      ultrasharp: { scale: 1.15, foveation: 0.55, maxSh: 1 },
-      nograin:    { scale: 1.25, foveation: 0.45, maxSh: 2 }
+      smooth:     { scale: 1.05, foveation: 0.65, maxSh: 2 },
+      ultrasharp: { scale: 1.15, foveation: 0.55, maxSh: 2 },
+      nograin:    { scale: 1.25, foveation: 0.45, maxSh: 3 }
     };
 
     let splatBudget = THREE.MathUtils.clamp(parseInt(splatResSlider.value, 10) || 400_000, 350_000, 500_000);
@@ -1174,10 +1174,12 @@
     applyExposure();
     expSlider.oninput = applyExposure;
 
+    const _visualsHeadPos = new THREE.Vector3();
     const visuals = createVisuals({
       renderer, scene, camera, controls, contentRoot, dirLight,
       getItems: () => sceneItems,
-      getItemWorldBox
+      getItemWorldBox,
+      getViewerWorldPos: () => (renderer.xr.isPresenting ? xrHeadWorldPos : camera.getWorldPosition(_visualsHeadPos))
     });
     realismBtn.onclick = () => {
       const on = !visuals.isEnabled();

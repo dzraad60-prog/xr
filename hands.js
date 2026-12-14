@@ -1328,7 +1328,7 @@ export function createHandsSystem(ctx) {
     for (const [side, active] of [['left', leftActive], ['right', rightActive]]) {
       const slot = handSlots[side];
       if (!active) {
-        if (armState.curlGrab[side].item && armState.trackWatch[side].lostFrames > 6) releaseCurlGrab(side, false);
+        if (armState.curlGrab[side].item && armState.trackWatch[side].lostFrames > 12) releaseCurlGrab(side, false);
         if (charBodyGrabs[side]) {
           ikManager?.endGrab?.(charBodyGrabs[side]);
           charBodyGrabs[side] = null;
@@ -1408,7 +1408,7 @@ export function createHandsSystem(ctx) {
           }
           continue;
         }
-        const wantGrab = rp.slot.pinching || rp.curl > 0.34 || rp.thumbIndexDist < 0.042;
+        const wantGrab = rp.slot.pinching || rp.curl > 0.24 || rp.thumbIndexDist < 0.042;
         if (charBodyGrabs[side]) {
           if (!wantGrab) {
             ikManager.endGrab(charBodyGrabs[side]);
@@ -1448,7 +1448,8 @@ export function createHandsSystem(ctx) {
       if (g.mode === 'pinch') {
         if (!rp.slot.pinching && rp.thumbIndexDist > 0.095 && rp.curl < 0.10) shouldRelease = true;
       } else {
-        if (rp.curl < 0.04 && !isPinching) shouldRelease = true;
+        g.openFrames = (rp.curl < 0.06 && !isPinching) ? (g.openFrames || 0) + 1 : 0;
+        if (g.openFrames >= 8) shouldRelease = true;
       }
 
       if (shouldRelease) { releaseCurlGrab(side, true); continue; }

@@ -889,12 +889,12 @@
       spark.maxPixelRadius = p.maxPixelRadius;
       spark.minAlpha = p.minAlpha;
       spark.clipXY = 1.18;
-      spark.blurAmount = 0.05;
+      spark.blurAmount = 0.0;
       spark.coneFov0 = p.coneFov0;
       spark.coneFov = p.coneFov;
       spark.coneFoveate = p.coneFoveate;
       spark.behindFoveate = p.behindFoveate;
-      spark.minSortIntervalMs = p.minSortIntervalMs;
+      spark.minSortIntervalMs = Math.min(p.minSortIntervalMs, 8);
       setSplatsMaxSh(p.maxSh);
     }
 
@@ -1086,8 +1086,8 @@
         // the image blurry and made detail pop in and out. Only the sort rate may adapt.
         applyVRSettings();
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        if (tier === 1) spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 20);
-        else if (tier === 2) spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 28);
+        if (tier === 1) spark.minSortIntervalMs = Math.min(p.minSortIntervalMs, 8);
+        else if (tier === 2) spark.minSortIntervalMs = Math.min(p.minSortIntervalMs, 8);
       } else {
         // Desktop: splat LOD and sort rate only. Pixel ratio stays fixed (see note above).
         if (tier === 0) {
@@ -2572,6 +2572,7 @@
       return await res.text();
     }
 
+    const SPLAT_SCENES_Y_DOWN = true;
     async function loadSparkSplat(source, filename, useLod = true) {
       const isFile = source instanceof File;
       const opts = isFile
@@ -2595,6 +2596,10 @@
           splat.maxSh = desired;
           splat.updateGenerator();
         }
+      }
+      if (SPLAT_SCENES_Y_DOWN) {
+        splat.rotation.x = Math.PI; // 3DGS/COLMAP scenes are Y-down; set the flag false if yours come out upright
+        splat.updateMatrixWorld(true);
       }
       return splat;
     }

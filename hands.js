@@ -198,7 +198,8 @@ export function createHandsSystem(ctx) {
         lastReleasedItem: null, lastReleasedTime: 0, history: []
       }
     },
-    squeezedItems: new Map()
+    squeezedItems: new Map(),
+    gripState: { left: makeGripState(), right: makeGripState() }
   };
 
   // ------------------------------------------------------------------
@@ -1309,7 +1310,11 @@ export function createHandsSystem(ctx) {
       st.prevPos.copy(_ctrlWorldPos);
       st.prevQuat.copy(_ctrlWorldQuat);
 
-      const gripPressed = !!(src.gamepad?.buttons?.[1]?.pressed || (src.gamepad?.buttons?.[1]?.value > 0.65));
+      // Grip hysteresis: press at 0.65, release only below 0.35 so trigger jitter can't drop the object
+      const gripBtn = src.gamepad?.buttons?.[1];
+      const gripVal = gripBtn?.value ?? (gripBtn?.pressed ? 1 : 0);
+      st.gripHeld = st.gripHeld ? gripVal > 0.35 : gripVal > 0.65;
+      const gripPressed = st.gripHeld;
 
       // Controller Grip pickup for rigid 'object' items
       if (st.objGrab) {
@@ -1439,6 +1444,25 @@ export function createHandsSystem(ctx) {
 
   const zeroVecTmp = new THREE.Vector3();
 
+  // Grip hysteresis. A grab STARTS at a firm close and only ENDS after the hand is clearly
+  // open for a short time. A single threshold flickers around 0.34 and drops the object.
+  // Starting values; tune on device.
+  function makeGripState() { return { held: false, openTime: 0 }; }
+  function updateGripHysteresis(g, rp, dt) {
+    const pinch = !!rp.slot?.pinching;
+    const closeEnter = pinch || rp.curl > 0.34 || rp.thumbIndexDist < 0.044;
+    const clearlyOpen = !pinch && rp.curl < 0.18 && rp.thumbIndexDist > 0.065;
+    if (!g.held) {
+      if (closeEnter) { g.held = true; g.openTime = 0; }
+    } else if (clearlyOpen) {
+      g.openTime += dt;
+      if (g.openTime > 0.12) { g.held = false; g.openTime = 0; }
+    } else {
+      g.openTime = 0;
+    }
+    return g.held;
+  }
+
   function stepPhysicsHands(leftActive, rightActive, dt) {
     const realPose = {};
     for (const [side, active] of [['left', leftActive], ['right', rightActive]]) {
@@ -1523,7 +1547,7 @@ export function createHandsSystem(ctx) {
           }
           continue;
         }
-        const wantGrab = rp.slot.pinching || rp.curl > 0.34 || rp.thumbIndexDist < 0.044;
+        const wantGrab = updateGripHysteresis(armState.gripState[side], rp, dt);
         if (charBodyGrabs[side]) {
           if (!wantGrab) {
             ikManager.endGrab(charBodyGrabs[side]);

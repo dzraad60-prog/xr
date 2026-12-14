@@ -760,13 +760,17 @@
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
 
+    // Resolution ladder for auto-performance (tier index -> max pixel ratio)
+    const DPR_TIER_CAP = [Infinity, 1.5, 1.0];
+    let autoDprTier = 0;
+
     function applyDPR() {
       if (renderer.xr.isPresenting) return;
       const val = dprSelect.value;
       const baseDpr = val === 'native'
         ? window.devicePixelRatio
         : Math.min(window.devicePixelRatio, parseFloat(val));
-      renderer.setPixelRatio(Math.max(1.0, baseDpr));
+      renderer.setPixelRatio(Math.max(1.0, Math.min(baseDpr, DPR_TIER_CAP[autoDprTier])));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
     }
     applyDPR();
@@ -836,7 +840,7 @@
       coneFov: 155,
       coneFoveate: 0.85,
       behindFoveate: 0.14,
-      focalAdjustment: 1.85,
+      focalAdjustment: 1.0,
       preBlurAmount: 0.0,
       blurAmount: 0.0
     });
@@ -881,47 +885,47 @@
       });
     }
 
-    function applyVRSettings() {
+    // ------------------------------------------------------------------
+    // Splat render profile. Applied once per session or load, never per frame.
+    // Changing lodSplatCount, maxSh or foveation while the camera moves is what
+    // looks like shimmer and "dizziness".
+    // ------------------------------------------------------------------
+    let splatLook = 'aa'; // 'aa' = Spark's AA preset (stable edges). 'sharp' = no AA (crisper, can shimmer)
+
+    function applySplatProfile(inXR) {
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
       spark.preUpdate = false;
       spark.sortRadial = true;
-      spark.lodSplatCount = p.lodSplatCount;
-      spark.lodRenderScale = p.lodRenderScale;
-      spark.maxStdDev = p.maxStdDev;
-      spark.maxPixelRadius = p.maxPixelRadius;
-      spark.minAlpha = p.minAlpha;
-      spark.clipXY = 1.22;
-      spark.focalAdjustment = 1.85;
-      spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.0;
-      spark.coneFov0 = p.coneFov0;
-      spark.coneFov = p.coneFov;
-      spark.coneFoveate = p.coneFoveate;
-      spark.behindFoveate = p.behindFoveate;
       spark.minSortIntervalMs = 0;
-      setSplatsMaxSh(p.maxSh);
+      spark.clipXY = 1.22;
+      spark.focalAdjustment = 1.0;               // Spark default. 1.85 inflates every splat footprint = blur
+      spark.maxStdDev = Math.sqrt(8.0);          // Spark default. Full Gaussian support, no holes
+      spark.minAlpha = 1.0 / 255.0;              // keep faint edge detail
+      spark.preBlurAmount = 0.0;
+      spark.blurAmount = splatLook === 'aa' ? 0.3 : 0.0; // 0.3 = Spark's own AA preset
+      if (inXR) {
+        spark.maxPixelRadius = p.maxPixelRadius;
+        spark.lodRenderScale = p.lodRenderScale;
+        spark.lodSplatCount = p.lodSplatCount;
+        spark.coneFov0 = p.coneFov0;
+        spark.coneFov = p.coneFov;
+        spark.coneFoveate = p.coneFoveate;
+        spark.behindFoveate = p.behindFoveate;
+        setSplatsMaxSh(p.maxSh);
+      } else {
+        spark.maxPixelRadius = 512;
+        spark.lodRenderScale = 0.72;
+        spark.lodSplatCount = getTotalSplatCount() > 2_400_000 ? 2_000_000 : undefined;
+        spark.coneFov0 = 98;
+        spark.coneFov = 155;
+        spark.coneFoveate = 0.84;
+        spark.behindFoveate = 0.16;
+        setSplatsMaxSh(null);
+      }
     }
 
-    function applyDesktopSettings() {
-      spark.preUpdate = false;
-      spark.sortRadial = true;
-      const totalSplats = getTotalSplatCount();
-      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 2_400_000) ? 2_000_000 : undefined;
-      spark.lodRenderScale = 0.72;
-      spark.maxStdDev = Math.sqrt(6.0);
-      spark.maxPixelRadius = 210;
-      spark.minAlpha = 2.0 / 255;
-      spark.clipXY = 1.22;
-      spark.focalAdjustment = 1.85;
-      spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.0;
-      spark.coneFov0 = 98;
-      spark.coneFov = 155;
-      spark.coneFoveate = 0.84;
-      spark.behindFoveate = 0.16;
-      spark.minSortIntervalMs = 0;
-      setSplatsMaxSh(null);
-    }
+    function applyVRSettings() { applySplatProfile(true); }
+    function applyDesktopSettings() { applySplatProfile(false); }
 
     vrPreset.onchange = () => {
       if (renderer.xr.isPresenting) applyVRSettings();
@@ -1028,7 +1032,7 @@
     let autoPerfEnabled = true;
     let perfTier = 0;
     const PERF_WINDOW = 36;
-    const PERF_COOLDOWN_MS = 2500;
+    const PERF_COOLDOWN_MS = 4000;
     const perfSamples = new Float32Array(PERF_WINDOW);
     let perfSampleIdx = 0;
     let perfSampleCount = 0;
@@ -1040,6 +1044,7 @@
       autoPerfBtn.classList.toggle('active', autoPerfEnabled);
       if (!autoPerfEnabled) {
         perfTier = 0;
+        applyPerfTier(0);
         perfDot.style.background = 'var(--good)';
         if (renderer.xr.isPresenting) applyVRSettings();
         else applyDesktopSettings();
@@ -1077,32 +1082,14 @@
       }
     }
 
+    // Auto-performance now changes ONLY resolution, one step at a time:
+    // tier 0 = full, tier 1 = 1.5x max, tier 2 = 1.0x max. It never touches LOD, SH or foveation.
     function applyPerfTier(tier) {
-      const inXR = renderer.xr.isPresenting;
       perfDot.style.background = tier === 0 ? 'var(--good)' : tier === 1 ? 'var(--warn)' : 'var(--err)';
-      if (inXR) {
-        applyVRSettings();
-        const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        if (tier === 1) {
-          spark.behindFoveate = Math.min(p.behindFoveate, 0.08);
-          spark.coneFoveate = 0.72;
-        } else if (tier === 2) {
-          spark.behindFoveate = 0.04;
-          spark.coneFoveate = 0.62;
-          setSplatsMaxSh(0);
-        }
-      } else {
-        if (tier === 0) {
-          applyDesktopSettings();
-        } else if (tier === 1) {
-          spark.behindFoveate = 0.08;
-          spark.lodSplatCount = 1_600_000;
-        } else {
-          spark.behindFoveate = 0.04;
-          spark.lodSplatCount = 1_200_000;
-          setSplatsMaxSh(0);
-        }
-      }
+      if (renderer.xr.isPresenting) return; // XR framebuffer scale is set per session
+      autoDprTier = tier;
+      applyDPR();
+      visuals.setSize();
     }
 
     function optimizeSceneObject(root) {

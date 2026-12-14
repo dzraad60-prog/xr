@@ -354,7 +354,7 @@ export function createIKManager(ctx) {
 
     // Splat characters: only push bones IK changed; if none changed, leave the engine alone
     const isSplat = item.type === 'VSPLAT';
-    if (!isSplat) return; // three.js updates GLB/FBX skeletons itself at render time
+    if (!isSplat || ik.rig.isProxy) return; // GLB uses native skinning; proxy rigs only move the root
     let bonesToPush = ik.rig.bones;
     if (isSplat) {
       bonesToPush = ik.rig.bones.filter((b) => dirtyBones.has(b));
@@ -474,9 +474,60 @@ export function createIKManager(ctx) {
     return { charLocalFwd, headLocalFwd };
   }
 
+
+  // No fake joints. A proxy skeleton never drives the splat, so its handles floated in the
+  // wrong place and grabbing them moved the whole character (the "sliding"). Instead, report
+  // what the engine actually exposes so the real joint hookup can be wired next.
+  function reportVSplatJoints(item, rig) {
+    const ch = item.object.character || null;
+    const arm = ch?.armature || item.object.armature || null;
+    const names = new Set();
+    const seen = new Set();
+    const scan = (node, depth) => {
+      if (!node || typeof node !== 'object' || seen.has(node) || depth > 4) return;
+      if (ArrayBuffer.isView(node)) return; // skip raw splat buffers
+      seen.add(node);
+      if (typeof node.name === 'string' && node.name && node.quaternion) names.add(node.name);
+      for (const key of Object.keys(node)) {
+        const v = node[key];
+        if (Array.isArray(v)) v.slice(0, 200).forEach((e) => scan(e, depth + 1));
+        else if (v && typeof v === 'object') scan(v, depth + 1);
+      }
+    };
+    scan(ch, 0);
+    scan(arm, 0);
+    const methods = arm
+      ? Object.getOwnPropertyNames(Object.getPrototypeOf(arm)).filter((k) => /joint|bone|rot|skin|pose/i.test(k))
+      : [];
+    const list = [...names];
+    rig.rigSummary = 'No exposed joints: IK unavailable for this character';
+    console.info('[VSPLAT JOINTS]', item.name, { jointLikeNodes: list.slice(0, 40), armatureMethods: methods, hasArmature: !!arm });
+    ctx.onStatus?.(`${item.name}: ${list.length} joints exposed${list.length ? '' : ', IK off for this character'}`);
+  }
+
+  // Measure the splat's real footprint once, so the fallback collision follows the actual shape.
+  // Stored relative to the object origin, divided by its scale, so it survives moves and resizes.
+  function measureSplatBox(item) {
+    const obj = item.object;
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) return null;
+    const s = Math.max(0.1, obj.scale.x);
+    const wp = obj.getWorldPosition(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3()).sub(wp).divideScalar(s);
+    const size = box.getSize(new THREE.Vector3()).divideScalar(s);
+    return {
+      center,
+      size,
+      bottomY: (box.min.y - wp.y) / s,
+      topY: (box.max.y - wp.y) / s
+    };
+  }
+
   function attachCharacter(item) {
     if (!item || item.ik) return;
     const rig = mapCharacterRig(item.object);
+    const noJoints = item.type === 'VSPLAT' && rig.bones.length === 0;
+    if (noJoints) reportVSplatJoints(item, rig);
     const { charLocalFwd, headLocalFwd } = calibrateCharacterForwardAxes(item, rig);
 
     const handles = {};
@@ -569,6 +620,7 @@ export function createIKManager(ctx) {
     };
 
     item.ik = ikState;
+    if (noJoints) ikState.bodyBox = measureSplatBox(item);
 
     // Diagnostic & skinning hook for VSPLAT
     if (item.type === 'VSPLAT') {
@@ -1422,6 +1474,7 @@ export function createIKManager(ctx) {
   const _capA = new THREE.Vector3();
   const _capB = new THREE.Vector3();
 
+  const _bbWP = new THREE.Vector3();
   function getCharacterBodyCapsules(item) {
     const out = [];
     if (!item?.ik || !item.object.visible || item.classification !== 'character') return out;
@@ -1454,13 +1507,30 @@ export function createIKManager(ctx) {
     addSeg('rightLeg', m.rightCalf, m.rightFoot, 0.060);
 
     if (out.length === 0) {
-      const p = item.object.position;
-      out.push({
-        item, part: 'torso',
-        a: new THREE.Vector3(p.x, p.y + 0.25 * s, p.z),
-        b: new THREE.Vector3(p.x, p.y + 1.55 * s, p.z),
-        r: 0.24 * s
-      });
+      const bb = item.ik.bodyBox;
+      if (bb) {
+        // Capsule shaped from the splat's measured footprint (no joints available)
+        const wp = item.object.getWorldPosition(_bbWP);
+        const r = Math.max(0.10, 0.30 * Math.min(bb.size.x, bb.size.z)) * s;
+        const cx = wp.x + bb.center.x * s;
+        const cz = wp.z + bb.center.z * s;
+        const bottom = wp.y + bb.bottomY * s;
+        const top = wp.y + bb.topY * s;
+        out.push({
+          item, part: 'torso',
+          a: new THREE.Vector3(cx, bottom + r, cz),
+          b: new THREE.Vector3(cx, Math.max(bottom + r, top - r), cz),
+          r
+        });
+      } else {
+        const p = item.object.position;
+        out.push({
+          item, part: 'torso',
+          a: new THREE.Vector3(p.x, p.y + 0.25 * s, p.z),
+          b: new THREE.Vector3(p.x, p.y + 1.55 * s, p.z),
+          r: 0.24 * s
+        });
+      }
     }
     return out;
   }
@@ -1567,6 +1637,7 @@ export function createIKManager(ctx) {
   const _closest = new THREE.Vector3();
 
   const _grip = new THREE.Vector3();
+  const _proxyDelta = new THREE.Vector3();
   const _ccdE = new THREE.Vector3();
   const _ccdJ = new THREE.Vector3();
   const _ccdFrom = new THREE.Vector3();
@@ -1690,6 +1761,7 @@ export function createIKManager(ctx) {
   function beginGrab(handle, worldPoint) {
     if (!handle) return;
     handle.grabbed = true;
+    if (handle.item?.ik?.balanceStep) handle.item.ik.balanceStep.active = false;
     if (!handle.gripOffset) handle.gripOffset = new THREE.Vector3();
     const bone = handleBone(handle);
     if (bone) {
@@ -1700,6 +1772,10 @@ export function createIKManager(ctx) {
       handle.gripOffset.set(0, 0, 0);
     }
     handle.target.copy(worldPoint).add(handle.gripOffset);
+    if (bone?.userData?.ikProxy) {
+      if (!handle.proxyLast) handle.proxyLast = new THREE.Vector3();
+      handle.proxyLast.copy(handle.target);
+    }
     handle.grabStartY = worldPoint.y;
   }
 
@@ -1714,6 +1790,17 @@ export function createIKManager(ctx) {
 
     _grip.copy(worldPoint).add(handle.gripOffset);
     handle.target.copy(_grip);
+    const grabbedBone = handleBone(handle);
+    if (grabbedBone?.userData?.ikProxy) {
+      if (!handle.proxyLast) handle.proxyLast.copy(_grip);
+      _proxyDelta.subVectors(_grip, handle.proxyLast);
+      if (_proxyDelta.length() > 0.12) _proxyDelta.setLength(0.12);
+      item.object.position.add(_proxyDelta);
+      clampAndMoveItem(item, item.object.position, false);
+      item.object.updateMatrixWorld(true);
+      handle.proxyLast.copy(_grip);
+      return;
+    }
     if (handle.part === 'bone') return; // generic joint: CCD in applyCharacterPose reads handle.target
 
     if (handle.part === 'hips' && m.hips) {
@@ -1733,14 +1820,13 @@ export function createIKManager(ctx) {
       ik.liftOffsetY = THREE.MathUtils.lerp(ik.liftOffsetY, THREE.MathUtils.clamp(liftDelta, 0, 0.45 * scale), k);
       ik.liftVelY = 0;
 
-      if (Math.hypot(dx, dz) > 0.22 * scale) triggerBalanceStep(item, dx, dz, 0.26 * scale, true);
     } else if (handle.part === 'head' && m.head) {
       m.head.getWorldPosition(_pt);
       const dx = _grip.x - _pt.x;
       const dz = _grip.z - _pt.z;
       ik.torsoSpring.vel.x += dx * 8.0 * dt;
       ik.torsoSpring.vel.z += dz * 8.0 * dt;
-      if (Math.hypot(dx, dz) > 0.26 * scale) triggerBalanceStep(item, dx, dz, 0.24 * scale, true);
+      // Keep the planted root stable during a deliberate head pull; the torso spring handles tension.
     } else if (handle.part === 'leftHand' || handle.part === 'rightHand') {
       const upper = handle.part === 'leftHand' ? m.leftUpperArm : m.rightUpperArm;
       const fore = handle.part === 'leftHand' ? m.leftForeArm : m.rightForeArm;
@@ -1757,9 +1843,6 @@ export function createIKManager(ctx) {
           if (_vD.lengthSq() > 1e-5) {
             _vD.normalize();
             ik.torsoPullLean.lerp(_vE.set(_vD.x * over * 0.55, _vD.z * over * 0.55), 1 - Math.exp(-10 * dt));
-            if (pullDist > reach * 1.12) {
-              triggerBalanceStep(item, _vD.x, _vD.z, Math.min(0.36 * scale, over * 0.55 * scale), true);
-            }
           }
           const liftAboveReach = Math.max(0, _grip.y - (_vA.y + reach * 0.92));
           ik.liftOffsetY = THREE.MathUtils.lerp(ik.liftOffsetY, THREE.MathUtils.clamp(liftAboveReach * 0.65, 0, 0.35 * scale), 1 - Math.exp(-10 * dt));

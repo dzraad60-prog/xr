@@ -1819,6 +1819,7 @@
       getSelected: () => selectedItem,
       getFloorYAt,
       clampAndMoveItem,
+      onStatus: (msg) => showToast(msg),
       getViewerWorldPos: () => {
         if (renderer.xr.isPresenting) {
           return xrHeadWorldPos;

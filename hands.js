@@ -1,9 +1,9 @@
- 
+
 
 import * as THREE from 'three';
 
 /**
- * WebXR Hand Tracking, Triangle-BVH & Deformed SkinnedMesh Surface Collision,
+ * WebXR Hand Tracking, Triangle-BVH & Mesh-Fitted Character Surface Collision,
  * Zero-Gap / Zero-Slip Rigid-Body Grab/Squeeze/Throw (Hands + Controllers),
  * Mesh-Driven Character Interaction & IK Control, Rigged Arms (.glb),
  * Left-Palm HUD Summon, Anim Mode Pinch-Scrub, & VR/AR Toggle (Right B / Left Thumbs-Up)
@@ -170,10 +170,8 @@ export function createHandsSystem(ctx) {
   let lastXRSwitchMs = 0;
   const XR_SWITCH_COOLDOWN_MS = 1800;
 
-  // Mesh-driven character grips (attached only on real mesh surface contact!)
   const charMeshGrips = { left: null, right: null };
 
-  // Anim Mode left-hand pinch gesture state
   const animPinchState = {
     active: false,
     startPos: new THREE.Vector3(),
@@ -181,6 +179,9 @@ export function createHandsSystem(ctx) {
     startScale: 1.0,
     didScrub: false
   };
+
+  let frameCounter = 0;
+  let loggedErr = false;
 
   const armState = {
     enabled: true,
@@ -235,7 +236,7 @@ export function createHandsSystem(ctx) {
   };
 
   // ------------------------------------------------------------------
-  // 2. Adaptive Micro-Jitter Filters (Low Latency)
+  // 2. Adaptive Micro-Jitter Filters
   // ------------------------------------------------------------------
   function adaptiveFilterAngle(prevVal, targetVal, dt, minHz = 28, maxHz = 95) {
     if (prevVal === undefined || !Number.isFinite(prevVal)) return targetVal;
@@ -384,7 +385,7 @@ export function createHandsSystem(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 4. Exact Triangle-Level BVH Collider + SkinnedMesh Character Mesh Collider
+  // 4. Exact Triangle-Level BVH Collider + Fast Mesh-Fitted Character Capsules
   // ------------------------------------------------------------------
   const BVH_MAX_TRIS = 24000;
   const BVH_LEAF_SIZE = 8;
@@ -670,175 +671,133 @@ export function createHandsSystem(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 4B. Real Deformed Character Mesh Collider (SkinnedMesh Triangles + Tight Bone Clusters)
+  // 4B. Fast Mesh-Fitted Character Capsule Collider (Built ONCE, Cached Per Frame!)
   // ------------------------------------------------------------------
-  const _skBonePos = new THREE.Vector3();
-  const _skBoneScale = new THREE.Vector3();
-  const _skV = new THREE.Vector3();
-  const _skTriA = new THREE.Vector3();
-  const _skTriB = new THREE.Vector3();
-  const _skTriC = new THREE.Vector3();
-  const _skClosest = new THREE.Vector3();
-  const _skE1 = new THREE.Vector3();
-  const _skE2 = new THREE.Vector3();
-  const _skTriN = new THREE.Vector3();
-  const _skDiff = new THREE.Vector3();
+  const _fitSegA = new THREE.Vector3();
+  const _fitSegB = new THREE.Vector3();
+  const _fitPt = new THREE.Vector3();
+  const _fitClose = new THREE.Vector3();
 
-  function buildCharacterMeshCollider(item) {
+  function buildCharacterMeshCapsules(item) {
+    const baseCaps = ikManager?.getCharacterBodyCapsules ? ikManager.getCharacterBodyCapsules(item) : [];
     const obj = item.object;
     obj.updateMatrixWorld(true);
-    const skinnedClusters = [];
-    const rigidMeshParts = [];
+    const s = Math.max(0.1, obj.scale.x);
 
-    obj.traverse((m) => {
-      if (!m.visible) return;
-      if (m.isSkinnedMesh && m.skeleton && m.geometry?.attributes?.position &&
-          m.geometry.attributes.skinIndex && m.geometry.attributes.skinWeight) {
-        const geo = m.geometry;
-        const pos = geo.attributes.position;
-        const si = geo.attributes.skinIndex;
-        const sw = geo.attributes.skinWeight;
-        const idx = geo.index;
-        const rawTris = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-        if (rawTris <= 0) return;
+    // Measure actual mesh vertex thickness around each bone segment ONCE!
+    const boneCaps = baseCaps.map((c) => {
+      let b1 = null, b2 = c.bone;
+      const m = item.ik?.rig?.map;
+      if (m) {
+        if (c.part === 'torso') { b1 = m.hips; b2 = m.chest || m.spine || m.hips; }
+        else if (c.part === 'head') { b1 = m.head; b2 = m.head; }
+        else if (c.part === 'leftArm') {
+          if (c.bone === m.leftForeArm) { b1 = m.leftUpperArm; b2 = m.leftForeArm; }
+          else { b1 = m.leftForeArm; b2 = m.leftHand; }
+        } else if (c.part === 'rightArm') {
+          if (c.bone === m.rightForeArm) { b1 = m.rightUpperArm; b2 = m.rightForeArm; }
+          else { b1 = m.rightForeArm; b2 = m.rightHand; }
+        } else if (c.part === 'leftLeg') {
+          if (c.bone === m.leftCalf) { b1 = m.leftThigh; b2 = m.leftCalf; }
+          else { b1 = m.leftCalf; b2 = m.leftFoot; }
+        } else if (c.part === 'rightLeg') {
+          if (c.bone === m.rightCalf) { b1 = m.rightThigh; b2 = m.rightCalf; }
+          else { b1 = m.rightCalf; b2 = m.rightFoot; }
+        }
+      }
+      return {
+        item,
+        part: c.part,
+        b1,
+        b2: b2 || c.bone,
+        isHead: c.part === 'head',
+        rands: [],
+        unscaledR: c.r / s,
+        a: new THREE.Vector3().copy(c.a),
+        b: new THREE.Vector3().copy(c.b),
+        r: c.r
+      };
+    });
 
-        // Sample up to ~3600 triangles per skinned mesh for fast exact surface collision
-        const stride = rawTris > 3600 ? Math.ceil(rawTris / 3600) : 1;
-        const bones = m.skeleton.bones;
-        const boneTriBuckets = bones.map(() => []);
-        const boneMaxR = new Float32Array(bones.length);
-
-        const vTmp = new THREE.Vector3();
-        const bPos = new THREE.Vector3();
-        for (let t = 0; t < rawTris; t += stride) {
-          const i0 = idx ? idx.getX(t * 3) : t * 3;
-          const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
-          const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-
-          // Pick dominant bone of triangle's first vertex
-          let bestBi = si.getX(i0);
-          let bestW = sw.getX(i0);
-          if (sw.getY(i0) > bestW) { bestW = sw.getY(i0); bestBi = si.getY(i0); }
-          if (sw.getZ(i0) > bestW) { bestW = sw.getZ(i0); bestBi = si.getZ(i0); }
-          if (sw.getW(i0) > bestW) { bestBi = si.getW(i0); }
-
-          if (bestBi >= 0 && bestBi < bones.length) {
-            boneTriBuckets[bestBi].push(i0, i1, i2);
-            const b = bones[bestBi];
-            b.getWorldPosition(bPos);
-            for (const vi of [i0, i1, i2]) {
-              vTmp.fromBufferAttribute(pos, vi).applyMatrix4(m.matrixWorld);
-              const d = vTmp.distanceTo(bPos);
-              if (d > boneMaxR[bestBi]) boneMaxR[bestBi] = d;
-            }
+    // Sample up to 3500 SkinnedMesh vertices once to calibrate tight mesh-surface radii!
+    obj.traverse((mesh) => {
+      if (!mesh.visible || !mesh.isMesh || !mesh.geometry?.attributes?.position) return;
+      const pos = mesh.geometry.attributes.position;
+      const count = pos.count;
+      const stride = Math.max(1, Math.floor(count / 3500));
+      const wm = mesh.matrixWorld;
+      for (let i = 0; i < count; i += stride) {
+        _fitPt.fromBufferAttribute(pos, i).applyMatrix4(wm);
+        let bestCap = null, bestD = Infinity;
+        for (let ci = 0; ci < boneCaps.length; ci++) {
+          const bc = boneCaps[ci];
+          closestOnSeg(_fitPt, bc.a, bc.b, _fitClose);
+          const d = _fitPt.distanceTo(_fitClose);
+          if (d < bestD && d < bc.unscaledR * s * 2.2) {
+            bestD = d;
+            bestCap = bc;
           }
         }
-
-        for (let bi = 0; bi < bones.length; bi++) {
-          const tris = boneTriBuckets[bi];
-          if (tris.length < 3) continue;
-          const b = bones[bi];
-          b.getWorldScale(_skBoneScale);
-          const unscaledR = boneMaxR[bi] / Math.max(0.05, _skBoneScale.x);
-          skinnedClusters.push({
-            mesh: m,
-            bone: b,
-            triIndices: new Uint32Array(tris),
-            localRadius: THREE.MathUtils.clamp(unscaledR, 0.04, 0.55)
-          });
-        }
-      } else if (m.isMesh && !m.isSkinnedMesh && m.geometry) {
-        const bvh = buildGeometryBVH(m.geometry);
-        if (bvh) rigidMeshParts.push({ mesh: m, instanceIndex: -1, bvh });
+        if (bestCap) bestCap.rands.push(bestD / s);
       }
     });
 
-    item._charMeshCollider = {
-      skinnedClusters,
-      rigidMeshParts,
-      ts: performance.now()
-    };
-    return item._charMeshCollider;
+    for (const bc of boneCaps) {
+      if (bc.rands.length >= 8) {
+        bc.rands.sort((x, y) => x - y);
+        const p75 = bc.rands[Math.min(bc.rands.length - 1, Math.floor(bc.rands.length * 0.72))];
+        bc.unscaledR = THREE.MathUtils.clamp(p75, 0.024 * (bc.part === 'torso' ? 3.0 : 1.0), 0.24);
+      }
+      bc.rands = null;
+    }
+
+    item._charCapsuleRig = boneCaps;
+    item._charCapsFrame = -1;
+    return boneCaps;
   }
 
-  function getCharacterMeshCollider(item) {
-    if (!item._charMeshCollider) return buildCharacterMeshCollider(item);
-    return item._charMeshCollider;
+  function getCharacterCapsulesFast(item) {
+    if (!item._charCapsuleRig) buildCharacterMeshCapsules(item);
+    const caps = item._charCapsuleRig;
+    if (item._charCapsFrame === frameCounter) return caps;
+    item._charCapsFrame = frameCounter;
+
+    const s = Math.max(0.1, item.object.scale.x);
+    for (let i = 0; i < caps.length; i++) {
+      const c = caps[i];
+      c.r = c.unscaledR * s;
+      if (c.isHead && c.b1) {
+        c.b1.getWorldPosition(c.a);
+        c.b.copy(c.a);
+        c.b.y += 0.14 * s;
+      } else if (c.b1 && c.b2) {
+        c.b1.getWorldPosition(c.a);
+        c.b2.getWorldPosition(c.b);
+      }
+    }
+    return caps;
   }
 
-  // Tests probe sphere against the character's REAL deformed mesh triangles!
   function testCharacterMeshContact(probePtW, probeRadius, item, outHit) {
-    const col = getCharacterMeshCollider(item);
+    const caps = getCharacterCapsulesFast(item);
     let bestPen = 0;
     let bestBone = null;
 
-    // 1. Deformed SkinnedMesh clusters
-    for (let ci = 0; ci < col.skinnedClusters.length; ci++) {
-      const cl = col.skinnedClusters[ci];
-      const { mesh, bone, triIndices, localRadius } = cl;
-      bone.getWorldPosition(_skBonePos);
-      bone.getWorldScale(_skBoneScale);
-      const worldBroadR = localRadius * Math.max(0.1, _skBoneScale.x) + probeRadius + 0.04;
-      if (probePtW.distanceToSquared(_skBonePos) > worldBroadR * worldBroadR) continue;
-
-      mesh.updateMatrixWorld(true);
-      const wm = mesh.matrixWorld;
-      for (let k = 0; k < triIndices.length; k += 3) {
-        mesh.getVertexPosition(triIndices[k], _skTriA).applyMatrix4(wm);
-        mesh.getVertexPosition(triIndices[k + 1], _skTriB).applyMatrix4(wm);
-        mesh.getVertexPosition(triIndices[k + 2], _skTriC).applyMatrix4(wm);
-        closestPointOnTriangle(probePtW, _skTriA, _skTriB, _skTriC, _skClosest);
-        const dSq = probePtW.distanceToSquared(_skClosest);
-        if (dSq >= probeRadius * probeRadius) continue;
-
+    for (let i = 0; i < caps.length; i++) {
+      const cap = caps[i];
+      closestOnSeg(probePtW, cap.a, cap.b, _capClosest);
+      _capDiff.subVectors(probePtW, _capClosest);
+      const needR = cap.r + probeRadius;
+      const dSq = _capDiff.lengthSq();
+      if (dSq < needR * needR && dSq > 1e-10) {
         const d = Math.sqrt(dSq);
-        const pen = probeRadius - d;
+        const pen = needR - d;
         if (pen > bestPen) {
           bestPen = pen;
-          bestBone = bone;
-          outHit.point.copy(_skClosest);
-          if (d > 1e-6) {
-            outHit.normal.subVectors(probePtW, _skClosest).divideScalar(d);
-          } else {
-            _skE1.subVectors(_skTriB, _skTriA);
-            _skE2.subVectors(_skTriC, _skTriA);
-            _skTriN.crossVectors(_skE1, _skE2);
-            if (_skTriN.lengthSq() > 1e-10) outHit.normal.copy(_skTriN).normalize();
-            else outHit.normal.set(0, 1, 0);
-          }
-        }
-      }
-    }
-
-    // 2. Any rigid mesh attachments on the character
-    for (let pi = 0; pi < col.rigidMeshParts.length; pi++) {
-      const hit = queryPartBVH(col.rigidMeshParts[pi], probePtW, probeRadius, true, null);
-      if (hit && hit.pen > bestPen) {
-        bestPen = hit.pen;
-        bestBone = col.rigidMeshParts[pi].mesh.parent?.isBone ? col.rigidMeshParts[pi].mesh.parent : item.ik?.rig?.map?.hips;
-        outHit.point.copy(hit.pt);
-        outHit.normal.copy(hit.n);
-      }
-    }
-
-    // 3. Fallback for VSPLAT characters (which render splats, not triangle meshes): use bone capsules
-    if (bestPen === 0 && col.skinnedClusters.length === 0 && col.rigidMeshParts.length === 0 && ikManager?.getCharacterBodyCapsules) {
-      const caps = ikManager.getCharacterBodyCapsules(item);
-      for (let i = 0; i < caps.length; i++) {
-        const cap = caps[i];
-        closestOnSeg(probePtW, cap.a, cap.b, _capClosest);
-        _capDiff.subVectors(probePtW, _capClosest);
-        const needR = cap.r + probeRadius;
-        const dSq = _capDiff.lengthSq();
-        if (dSq < needR * needR && dSq > 1e-8) {
-          const d = Math.sqrt(dSq);
-          const pen = needR - d;
-          if (pen > bestPen) {
-            bestPen = pen;
-            bestBone = cap.bone || item.ik?.rig?.map?.hips || null;
-            outHit.point.copy(_capClosest);
-            outHit.normal.copy(_capDiff).divideScalar(d);
-          }
+          bestBone = cap.b2 || cap.b1 || item.ik?.rig?.map?.hips || null;
+          _capDiff.divideScalar(d);
+          outHit.point.copy(_capClosest).addScaledVector(_capDiff, cap.r);
+          outHit.normal.copy(_capDiff);
         }
       }
     }
@@ -854,7 +813,7 @@ export function createHandsSystem(ctx) {
   function invalidateItemCollider(item) {
     if (item) {
       item._handCollider = null;
-      item._charMeshCollider = null;
+      item._charCapsuleRig = null;
     }
   }
 
@@ -864,6 +823,11 @@ export function createHandsSystem(ctx) {
   }
 
   function getObjectWorldCenter(item, out) {
+    if (item.classification === 'character') {
+      item.object.getWorldPosition(out);
+      out.y += 0.9 * Math.max(0.1, item.object.scale.x);
+      return out;
+    }
     computeItemWorldBoxFast(item, _cBox);
     return _cBox.isEmpty() ? item.object.getWorldPosition(out) : _cBox.getCenter(out);
   }
@@ -1102,7 +1066,6 @@ export function createHandsSystem(ctx) {
     if (item.isHeld) return hit.pen;
     const intoObj = hit.normal.clone().negate();
 
-    // When hand is in a closing/grasping pose, pin the object stationary so fingers wrap cleanly onto its surface!
     if (gentleGrab) {
       if (item.physics) {
         item.physics.vel.multiplyScalar(Math.exp(-dt * 24.0));
@@ -1541,7 +1504,6 @@ export function createHandsSystem(ctx) {
         }
       }
 
-      // A. Character Deformed Mesh Surface Contact -> Drives Character IK!
       if (charCandidates.length > 0 && !getEditMode()) {
         for (let ci = 0; ci < charCandidates.length; ci++) {
           const charItem = charCandidates[ci];
@@ -1569,7 +1531,6 @@ export function createHandsSystem(ctx) {
         }
       }
 
-      // B. Rigid Object Triangle-BVH Contact
       for (let ei = 0; ei < objectCandidates.length; ei++) {
         const item = objectCandidates[ei];
         const col = getItemCollider(item);
@@ -1590,7 +1551,6 @@ export function createHandsSystem(ctx) {
               }
             }
             const backToHand = applyContactPhysics(item, hitTmp, vHand, iter === 0 ? handDelta : zeroVecTmp, compliance, subDt, gentleGrab);
-            // Zero push-away gap when closing hand gently around an object!
             if (!gentleGrab) {
               vW.addScaledVector(hitTmp.normal, Math.min(0.028, backToHand * 0.85 + 0.0001));
             } else {
@@ -1603,7 +1563,6 @@ export function createHandsSystem(ctx) {
     return { contacts, charContacts };
   }
 
-  // Controller proximity touch + Grip direct mesh grab / object pickup + B Button VR/AR switch
   const _ctrlWorldPos = new THREE.Vector3();
   const _ctrlWorldQuat = new THREE.Quaternion();
   const _ctrlMat = new THREE.Matrix4();
@@ -1627,7 +1586,6 @@ export function createHandsSystem(ctx) {
       if (!side) continue;
       const st = ctrlTouchState[side];
 
-      // Right-controller B button (xr-standard buttons[5]) toggles VR <-> AR cleanly
       if (side === 'right' && src.gamepad?.buttons?.[5]) {
         const bBtn = src.gamepad.buttons[5];
         const bPressed = !!(bBtn.pressed || bBtn.value > 0.65);
@@ -1706,7 +1664,6 @@ export function createHandsSystem(ctx) {
       const gripBtn = src.gamepad?.buttons?.[1];
       const gripPressed = !!(gripBtn && (gripBtn.pressed || gripBtn.value > 0.55));
 
-      // Controller Grip pickup for rigid 'object' items (1:1 rigid lock)
       if (st.objGrab) {
         if (!gripPressed || !st.objGrab.object.parent || st.objGrab.classification !== 'object') {
           const relObj = st.objGrab;
@@ -1761,7 +1718,6 @@ export function createHandsSystem(ctx) {
         }
       }
 
-      // Mesh-driven Grip on Character Mesh (when Grip pressed on actual character mesh surface!)
       if (!ikManager?.isIKMode?.()) {
         if (st.meshGrip) {
           if (!gripPressed) {
@@ -1845,11 +1801,10 @@ export function createHandsSystem(ctx) {
   const _holdInvQ = new THREE.Quaternion();
   const _meshBoneWorldPos = new THREE.Vector3();
 
-  function stepAnimModeLeftPinch(leftPose, dt) {
+  function stepAnimModeLeftPinch(leftPose) {
     const inAnim = getAnimMode?.() || false;
     if (!inAnim || !leftPose) {
       if (animPinchState.active && !animPinchState.didScrub && inAnim) {
-        // Toggle Play/Pause on release if no scrub movement occurred
         const cur = getActiveTimeScale?.() ?? 1.0;
         setTimeScale?.(cur === 0 ? 1.0 : 0);
       }
@@ -1872,7 +1827,6 @@ export function createHandsSystem(ctx) {
           animPinchState.didScrub = true;
           const dx = leftPose.palmCenter.x - animPinchState.lastPos.x;
           const dz = leftPose.palmCenter.z - animPinchState.lastPos.z;
-          // Project hand motion along camera right axis so moving left reverses time, right plays forward!
           const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(headPoseWorld.quat).setY(0).normalize();
           const deltaAlong = (dx * camRight.x + dz * camRight.z) * 4.5;
           if (Math.abs(deltaAlong) > 0.001) {
@@ -1973,7 +1927,7 @@ export function createHandsSystem(ctx) {
       pokeWaterPoolsAtPoint(rawCurl.palmCenter);
     }
 
-    const leftConsumedByAnim = stepAnimModeLeftPinch(realPose.left, dt);
+    const leftConsumedByAnim = stepAnimModeLeftPinch(realPose.left);
     if (realPose.left && !leftConsumedByAnim) {
       checkLeftPalmSummon(realPose.left);
       checkLeftThumbsUpGesture(realPose.left, dt);
@@ -1989,7 +1943,6 @@ export function createHandsSystem(ctx) {
     const inEdit = getEditMode?.() || false;
     const inAnim = getAnimMode?.() || false;
 
-    // 0) Active Mesh-Driven Character Grip (hand follows solved mesh cleanly; slips off if pulled past 0.24m!)
     if (!inEdit && !inAnim) {
       for (const side of ['left', 'right']) {
         const rp = realPose[side];
@@ -2005,14 +1958,11 @@ export function createHandsSystem(ctx) {
           continue;
         }
 
-        // Drive the character IK through the grabbed mesh contact point
         ikManager?.moveMeshGrip?.(grip, rp.palmCenter, dt);
 
-        // Keep hand visually locked at the actual character mesh surface (zero air gap / zero pass-through)
         if (ikManager?.getGrabbedBoneWorldPos?.(grip, _meshBoneWorldPos)) {
           const pullDist = rp.wPos.distanceTo(_meshBoneWorldPos);
           if (pullDist > 0.26) {
-            // Pull beyond natural tether releases cleanly instead of sticking/glitching!
             releaseCharMeshGrip(side);
             continue;
           }
@@ -2026,7 +1976,6 @@ export function createHandsSystem(ctx) {
       releaseCharMeshGrip('right');
     }
 
-    // 1) Active One-Hand Grab ('object' class) — 1:1 Zero-Gap Rigid Attachment
     const now = performance.now();
     for (const side of ['left', 'right']) {
       const g = armState.curlGrab[side];
@@ -2056,7 +2005,6 @@ export function createHandsSystem(ctx) {
         g.releaseFrames = 0;
       }
 
-      // Snap visual wrist cleanly to real wrist in 45ms so object never floats with an offset
       if (g.grabBlend < 1.0) {
         g.grabBlend = Math.min(1.0, g.grabBlend + dt * 22.0);
         g.grabOffset.multiplyScalar(Math.exp(-dt * 24.0));
@@ -2084,7 +2032,6 @@ export function createHandsSystem(ctx) {
       }
       g.item.object.updateMatrixWorld(true);
 
-      // Prevent floor clipping only against clean base floor (never noisy splat spikes!)
       const baseFloor = getBaseFloorY(g.item.object.position.x, g.item.object.position.z);
       const minY = getObjectMinY(g.item);
       if (minY < baseFloor) {
@@ -2097,7 +2044,6 @@ export function createHandsSystem(ctx) {
       if (g.history.length > 10) g.history.shift();
     }
 
-    // 2) Active Two-Hand Squeeze / Cradle Hold ('object' class)
     const activeSqueezedNow = new Set();
     for (const [item, rec] of Array.from(armState.squeezedItems.entries())) {
       if (!item.object.parent || item.classification !== 'object' || !realPose.left || !realPose.right || item.heldBy !== 'vr_arm_squeeze') {
@@ -2150,7 +2096,6 @@ export function createHandsSystem(ctx) {
       activeSqueezedNow.add(item);
     }
 
-    // 3) Unified Continuous Swept Hand Obstacles (Rigid Objects + Character Real Meshes)
     const entContacts = new Map();
     const charStepContacts = { left: new Map(), right: new Map() };
     const stepPrevPos = new THREE.Vector3();
@@ -2203,7 +2148,6 @@ export function createHandsSystem(ctx) {
       rp.palmCenter.copy(rp.vWrist).addScaledVector(rp.palmFwd, 0.062).addScaledVector(rp.palmDown, 0.015);
     }
 
-    // 4) Initiate Two-Hand Squeeze Hold on Rigid 'object' items
     if (!inEdit && !inAnim && realPose.left && realPose.right && !armState.curlGrab.left.item && !armState.curlGrab.right.item && !charMeshGrips.left && !charMeshGrips.right) {
       const rpL = realPose.left, rpR = realPose.right;
       const realSep = rpL.wPos.distanceTo(rpR.wPos);
@@ -2244,7 +2188,6 @@ export function createHandsSystem(ctx) {
       }
     }
 
-    // 5) Initiate Single-Hand Surface-Wrapping / Pinch Grab on Rigid 'object' items OR Real Character Mesh Surface!
     for (const side of ['left', 'right']) {
       const rp = realPose[side];
       if (!rp || inEdit || inAnim || (side === 'left' && leftConsumedByAnim) || armState.curlGrab[side].item || charMeshGrips[side]) continue;
@@ -2280,7 +2223,6 @@ export function createHandsSystem(ctx) {
         getPadList('pinky')
       ];
 
-      // Zero extra air-gap slop: test exact surface contact using anatomical pad radii!
       const testGroup = (pts, rad, item) => {
         for (let i = pts.length - 1; i >= 0; i--) {
           if (testObjectContactFast(pts[i], rad, item, hitTmp, true)) {
@@ -2290,7 +2232,6 @@ export function createHandsSystem(ctx) {
         return null;
       };
 
-      // 5A. Rigid Objects First
       let bestItem = null, bestScore = 0, bestMode = 'power';
       for (const item of objItems) {
         if (g.lastReleasedItem === item && now - g.lastReleasedTime < 260) continue;
@@ -2375,7 +2316,6 @@ export function createHandsSystem(ctx) {
         continue;
       }
 
-      // 5B. Character Mesh-Surface Grab (ONLY when fingers/palm physically touch & wrap on the character's mesh!)
       if (!ikManager?.isIKMode?.() && charItems.length > 0 && (rp.curl >= 0.22 || isPinchPose)) {
         for (let ci = 0; ci < charItems.length; ci++) {
           const cItem = charItems[ci];
@@ -2505,26 +2445,39 @@ export function createHandsSystem(ctx) {
     };
   }
 
+  // Safely normalizes full-arm GLBs (to ~0.56m span) AND hands-only GLBs (to ~0.18m hand length, NEVER 1.3m!)
   function normalizeArmScaleSafely(root, rigL, rigR) {
     root.updateMatrixWorld(true);
-    const rig = (rigL?.upperArm && rigL?.foreArm && rigL?.hand) ? rigL
+    const armRig = (rigL?.upperArm && rigL?.foreArm && rigL?.hand) ? rigL
       : ((rigR?.upperArm && rigR?.foreArm && rigR?.hand) ? rigR : null);
 
     let factor = 1.0;
-    if (rig) {
+    if (armRig) {
       const pU = new THREE.Vector3(), pF = new THREE.Vector3(), pH = new THREE.Vector3();
-      rig.upperArm.getWorldPosition(pU); rig.foreArm.getWorldPosition(pF); rig.hand.getWorldPosition(pH);
+      armRig.upperArm.getWorldPosition(pU); armRig.foreArm.getWorldPosition(pF); armRig.hand.getWorldPosition(pH);
       const span = pU.distanceTo(pF) + pF.distanceTo(pH);
       if (span > 0.001 && (span < 0.34 || span > 0.85)) {
         factor = THREE.MathUtils.clamp(0.56 / span, 0.0005, 200.0);
       }
     } else {
-      const box = new THREE.Box3().setFromObject(root);
-      if (!box.isEmpty()) {
-        const size = new THREE.Vector3(); box.getSize(size);
-        const maxDim = Math.max(size.x, size.y, size.z);
-        if (maxDim > 2.4 || maxDim < 0.20) {
-          factor = THREE.MathUtils.clamp(1.30 / maxDim, 0.0005, 200.0);
+      const handRig = rigL?.hand ? rigL : (rigR?.hand ? rigR : null);
+      const midBone = handRig?.fingers?.middle?.[1] || handRig?.fingers?.middle?.[0] || handRig?.fingers?.index?.[0];
+      if (handRig?.hand && midBone) {
+        const pH = new THREE.Vector3(), pM = new THREE.Vector3();
+        handRig.hand.getWorldPosition(pH);
+        midBone.getWorldPosition(pM);
+        const palmSpan = pH.distanceTo(pM);
+        if (palmSpan > 0.0005 && (palmSpan < 0.055 || palmSpan > 0.16)) {
+          factor = THREE.MathUtils.clamp(0.095 / palmSpan, 0.0005, 200.0);
+        }
+      } else {
+        const box = new THREE.Box3().setFromObject(root);
+        if (!box.isEmpty()) {
+          const size = new THREE.Vector3(); box.getSize(size);
+          const maxDim = Math.max(size.x, size.y, size.z);
+          // Hands-only GLBs typically measure ~0.18-0.35m; only scale if clearly in cm/mm or huge meters
+          if (maxDim > 2.4) factor = THREE.MathUtils.clamp(1.30 / maxDim, 0.0005, 200.0);
+          else if (maxDim < 0.05) factor = THREE.MathUtils.clamp(0.20 / maxDim, 0.0005, 200.0);
         }
       }
     }
@@ -2918,7 +2871,6 @@ export function createHandsSystem(ctx) {
     armState.root.updateMatrixWorld(true);
   }
 
-  // Swept Per-Phalanx Finger Collision Solver (Tests Both Rigid Objects AND Deformed Character Meshes!)
   const segPt = new THREE.Vector3();
   const prevSegPt = new THREE.Vector3();
   const FRACS_BASE = [0.22, 0.48, 0.74, 1.0];
@@ -3101,7 +3053,8 @@ export function createHandsSystem(ctx) {
     if (!getEditMode?.() && !getAnimMode?.()) {
       for (const cit of getCharacterItems()) {
         getObjectWorldCenter(cit, _cWPos);
-        if (targetWristW.distanceToSquared(_cWPos) < 2.2 * 2.2) nearbyItems.push(cit);
+        const reach = 1.6 * Math.max(0.1, cit.object.scale.x);
+        if (targetWristW.distanceToSquared(_cWPos) < reach * reach) nearbyItems.push(cit);
       }
     }
 
@@ -3386,7 +3339,7 @@ export function createHandsSystem(ctx) {
       armState.torsoShoulderLocalMid.copy(pL).add(pR).multiplyScalar(0.5);
       root.worldToLocal(armState.torsoShoulderLocalMid);
     }
-    console.log(`[VR Arms] Equipped "${sourceLabel}" (${allBones.length} bones, torso=${armState.hasConnectedTorso})`);
+    console.log(`[VR Arms] Equipped "${sourceLabel}" (${allBones.length} bones, torso=${armState.hasConnectedTorso}, scale=${root.scale.x.toFixed(4)})`);
   }
 
   async function autoLoadArmsFromRepo() {
@@ -3506,15 +3459,24 @@ export function createHandsSystem(ctx) {
   }
 
   function update(dt, xrFrame) {
-    refreshViewerHeadPose(xrFrame);
-    refreshHandSlotsFromXR(xrFrame);
-    const leftActive = isHandActivelyTracked('left');
-    const rightActive = isHandActivelyTracked('right');
+    frameCounter++;
+    try {
+      refreshViewerHeadPose(xrFrame);
+      refreshHandSlotsFromXR(xrFrame);
+      const leftActive = isHandActivelyTracked('left');
+      const rightActive = isHandActivelyTracked('right');
 
-    stepPhysicsHands(leftActive, rightActive, dt);
-    stepControllerCharacterInteraction(xrFrame, leftActive, rightActive, dt);
-    updateProceduralHandVisuals(leftActive, rightActive);
-    driveCustomArms(leftActive, rightActive, dt);
+      stepPhysicsHands(leftActive, rightActive, dt);
+      stepControllerCharacterInteraction(xrFrame, leftActive, rightActive, dt);
+      updateProceduralHandVisuals(leftActive, rightActive);
+      driveCustomArms(leftActive, rightActive, dt);
+    } catch (err) {
+      if (!loggedErr) {
+        loggedErr = true;
+        console.error('[HandsSystem Error]', err);
+        onToast?.(`Hand system recovered: ${err?.message || err}`, true);
+      }
+    }
   }
 
   function getPinchState() {
@@ -3540,6 +3502,7 @@ export function createHandsSystem(ctx) {
     invalidateItemCollider,
     getPinchState,
     onSessionStart: () => {
+      loggedErr = false;
       if (!armState.loaded && !armState.loading) autoLoadArmsFromRepo();
     },
     onSessionEnd: () => {

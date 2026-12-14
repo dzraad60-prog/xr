@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 
 /**
- * Character IK, Balance Physics, Viewer Look-At & Facial Lip-Sync (ik.js)
- * - Supports Viggle VSPLAT (86/119/441-joint MetaHuman) & GLB (Mixamo/RPM/Standard)
- * - Always runs AFTER base animation so animations remain prioritized
- * - Handles: Left/Right Hand, Left/Right Elbow, Head, Hips
+ * Character IK (Arms, Elbows, Knees, Feet, Head, Hips),
+ * Balance Spring Physics, Viewer Look-At, Hand-Touch Deflection & Facial Lip-Sync
+ * - Supports Viggle VSPLAT (86/119/441-joint MetaHuman Object3D/Bone rigs) & GLB
+ * - Animation always runs FIRST so base animation stays prioritized
  */
 export function createIKManager(ctx) {
   const {
     scene,
     renderer,
+    camera,
     getItems,
-    getSelected,
+    getFloorYAt,
     getViewerWorldPos,
     onModeChanged
   } = ctx;
@@ -23,13 +24,16 @@ export function createIKManager(ctx) {
   const handleGroup = new THREE.Group();
   scene.add(handleGroup);
 
-  // Shared geometries/materials for lightweight VR handles
-  const sphereGeo = new THREE.SphereGeometry(0.048, 16, 14);
+  const sphereGeo = new THREE.SphereGeometry(0.044, 16, 14);
   const HANDLE_COLORS = {
     leftHand: 0x38bdf8,
     rightHand: 0x38bdf8,
     leftElbow: 0x818cf8,
     rightElbow: 0x818cf8,
+    leftKnee: 0xc084fc,
+    rightKnee: 0xc084fc,
+    leftFoot: 0x2dd4bf,
+    rightFoot: 0x2dd4bf,
     head: 0x34d399,
     hips: 0xfbbf24
   };
@@ -44,27 +48,75 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 1. Smart Bone & Facial Rig Discovery
+  // 1. Universal Bone / VSPLAT Joint Discovery
   // ------------------------------------------------------------------
-  function collectAllBones(root) {
+  const STANDARD_JOINT_NAMES = [
+    'pelvis', 'hips', 'spine_01', 'spine_02', 'spine_03', 'spine', 'spine1', 'spine2',
+    'neck_01', 'neck', 'head',
+    'clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l',
+    'clavicle_r', 'upperarm_r', 'lowerarm_r', 'hand_r',
+    'thigh_l', 'calf_l', 'foot_l', 'ball_l',
+    'thigh_r', 'calf_r', 'foot_r', 'ball_r',
+    'FACIAL_C_Jaw', 'FACIAL_C_LowerLipRotation', 'FACIAL_C_UpperLipRaise',
+    'FACIAL_L_LipCorner', 'FACIAL_R_LipCorner'
+  ];
+
+  const BONE_NAME_HINT_RE = /(pelvis|hip|spine|chest|neck|head|clavicle|shoulder|upperarm|lowerarm|forearm|arm|hand|wrist|thigh|calf|shin|leg|knee|foot|ankle|toe|facial|jaw|lip|eyelid)/i;
+
+  function collectAllBonesAndSkeletons(root) {
     const bones = [];
     const seen = new Set();
-    const addBone = (b) => {
-      if (b && !seen.has(b) && (b.isBone || b.isObject3D)) {
+    const skeletons = new Set();
+
+    const addNode = (b, forceName = null) => {
+      if (!b || typeof b !== 'object' || seen.has(b)) return;
+      if (b.quaternion && b.position && (b.isObject3D || b.rotation)) {
         seen.add(b);
+        if (forceName && !b.name) b.name = forceName;
         bones.push(b);
       }
     };
 
-    if (Array.isArray(root.bones)) root.bones.forEach(addBone);
-    if (Array.isArray(root.joints)) root.joints.forEach(addBone);
-    if (root.skeleton?.bones) root.skeleton.bones.forEach(addBone);
+    const inspectContainer = (obj) => {
+      if (!obj || typeof obj !== 'object') return;
+      if (Array.isArray(obj.bones)) obj.bones.forEach((b) => addNode(b));
+      if (obj.skeleton) {
+        skeletons.add(obj.skeleton);
+        if (Array.isArray(obj.skeleton.bones)) obj.skeleton.bones.forEach((b) => addNode(b));
+      }
+      if (obj.joints) {
+        if (Array.isArray(obj.joints)) {
+          obj.joints.forEach((b) => addNode(b));
+        } else if (obj.joints instanceof Map) {
+          obj.joints.forEach((b, k) => addNode(b, String(k)));
+        } else if (typeof obj.joints === 'object') {
+          for (const [k, b] of Object.entries(obj.joints)) addNode(b, k);
+        }
+      }
+      if (typeof obj.joint === 'function') {
+        for (const jn of STANDARD_JOINT_NAMES) {
+          try {
+            const j = obj.joint(jn);
+            if (j) addNode(j, jn);
+          } catch {}
+        }
+      }
+    };
+
+    inspectContainer(root);
+    if (root.character) inspectContainer(root.character);
 
     root.traverse((o) => {
-      if (o.isBone) addBone(o);
-      if (o.skeleton?.bones) o.skeleton.bones.forEach(addBone);
+      if (o.skeleton) {
+        skeletons.add(o.skeleton);
+        if (Array.isArray(o.skeleton.bones)) o.skeleton.bones.forEach((b) => addNode(b));
+      }
+      if (o.isBone || (o.name && BONE_NAME_HINT_RE.test(o.name) && o !== root)) {
+        addNode(o);
+      }
     });
-    return bones;
+
+    return { bones, skeletons: Array.from(skeletons) };
   }
 
   function findBone(bones, patterns) {
@@ -81,10 +133,10 @@ export function createIKManager(ctx) {
   }
 
   function mapCharacterRig(root) {
-    const bones = collectAllBones(root);
+    const { bones, skeletons } = collectAllBonesAndSkeletons(root);
 
     const map = {
-      hips: findBone(bones, [/^pelvis$/i, /hips?/i, /pelvis/i, /^root_?jnt$/i]),
+      hips: findBone(bones, [/^pelvis$/i, /^hips?$/i, /pelvis/i, /hips?/i, /^root_?jnt$/i]),
       spine: findBone(bones, [/^spine_01$/i, /^spine$/i, /spine_?0?1/i, /abdomen/i]),
       chest: findBone(bones, [/^spine_03$/i, /^spine_02$/i, /spine2/i, /spine1/i, /chest/i]),
       neck: findBone(bones, [/^neck_01$/i, /^neck$/i, /neck/i]),
@@ -100,10 +152,14 @@ export function createIKManager(ctx) {
       rightForeArm: findBone(bones, [/lowerarm_r$/i, /rightforearm/i, /lower[_.]?arm[_.]?r/i, /forearm[_.]?r/i]),
       rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r$/i, /wrist[_.]?r/i]),
 
-      leftThigh: findBone(bones, [/thigh_l$/i, /leftupleg/i, /thigh[_.]?l/i]),
-      rightThigh: findBone(bones, [/thigh_r$/i, /rightupleg/i, /thigh[_.]?r/i]),
+      leftThigh: findBone(bones, [/^thigh_l$/i, /leftupleg/i, /thigh[_.]?l/i, /upleg[_.]?l/i, /leftthigh/i]),
+      leftCalf: findBone(bones, [/^calf_l$/i, /leftleg$/i, /shin[_.]?l/i, /calf[_.]?l/i, /lowerleg[_.]?l/i, /leftknee/i]),
+      leftFoot: findBone(bones, [/^foot_l$/i, /leftfoot$/i, /foot[_.]?l/i, /ankle[_.]?l/i]),
 
-      // MetaHuman 441-joint / Standard Facial Bones
+      rightThigh: findBone(bones, [/^thigh_r$/i, /rightupleg/i, /thigh[_.]?r/i, /upleg[_.]?r/i, /rightthigh/i]),
+      rightCalf: findBone(bones, [/^calf_r$/i, /rightleg$/i, /shin[_.]?r/i, /calf[_.]?r/i, /lowerleg[_.]?r/i, /rightknee/i]),
+      rightFoot: findBone(bones, [/^foot_r$/i, /rightfoot$/i, /foot[_.]?r/i, /ankle[_.]?r/i]),
+
       jaw: findBone(bones, [/^FACIAL_C_Jaw$/i, /facial.*jaw$/i, /^jaw$/i, /jaw_?bone/i, /chin/i]),
       lowerLip: findBone(bones, [/FACIAL_C_LowerLipRotation/i, /FACIAL_C_MouthLowerLip/i, /lower_?lip/i]),
       upperLip: findBone(bones, [/FACIAL_C_UpperLipRaise/i, /FACIAL_C_MouthUpperLip/i, /upper_?lip/i]),
@@ -112,7 +168,6 @@ export function createIKManager(ctx) {
       eyelids: findAllBones(bones, /FACIAL_[LR]_EyelidUpper|eyelid.*upper|blink/i)
     };
 
-    // GLB Morph target meshes for lip-sync
     const morphMeshes = [];
     root.traverse((o) => {
       if ((o.isMesh || o.isSkinnedMesh) && o.morphTargetDictionary && o.morphTargetInfluences) {
@@ -122,17 +177,19 @@ export function createIKManager(ctx) {
 
     const hasFaceBones = !!(map.jaw || map.lowerLip);
     const hasMorphs = morphMeshes.length > 0;
-    let rigSummary = `${bones.length} bones`;
-    if (hasFaceBones) rigSummary += ' | Face Rig Ready';
-    else if (hasMorphs) rigSummary += ' | Morph Face Ready';
-    else if (bones.length > 0) rigSummary += ' | Body Rig (head-cadence talk)';
-    else rigSummary = 'No skeleton bones detected';
+    const hasLegs = !!(map.leftThigh && map.leftCalf && map.leftFoot && map.rightThigh && map.rightCalf && map.rightFoot);
+    let rigSummary = `${bones.length} joints`;
+    if (hasLegs) rigSummary += ' | Full IK (Arms+Legs)';
+    if (hasFaceBones) rigSummary += ' | Face Rig';
+    else if (hasMorphs) rigSummary += ' | Morph Face';
+    else if (bones.length > 0) rigSummary += ' | Head Talk';
+    else rigSummary = 'No skeleton joints found';
 
-    return { bones, map, morphMeshes, hasFaceBones, hasMorphs, rigSummary };
+    return { bones, skeletons, map, morphMeshes, hasFaceBones, hasMorphs, hasLegs, rigSummary };
   }
 
   // ------------------------------------------------------------------
-  // 2. Attach / Detach Character IK State & Handles
+  // 2. Attach / Detach Character & VSPLAT Skinning Pipeline Hook
   // ------------------------------------------------------------------
   function createHandle(item, part) {
     const mat = makeHandleMat(HANDLE_COLORS[part] || 0x38bdf8);
@@ -151,6 +208,30 @@ export function createIKManager(ctx) {
     };
   }
 
+  function flushVSplatSkinning(item) {
+    const obj = item.object;
+    const ik = item.ik;
+    if (!obj || !ik) return;
+
+    obj.updateMatrixWorld(true);
+    for (const sk of ik.rig.skeletons) {
+      try { sk.update(); } catch {}
+    }
+
+    // Support @viggle/splat-engine-three internal skinning / pose commit hooks if exposed
+    const ch = obj.character;
+    if (ch) {
+      if (typeof ch.updateMatrices === 'function') try { ch.updateMatrices(); } catch {}
+      if (typeof ch.computeWorldMatrices === 'function') try { ch.computeWorldMatrices(); } catch {}
+      if (typeof ch.skin === 'function') try { ch.skin(); } catch {}
+      if (typeof ch.updateSkinning === 'function') try { ch.updateSkinning(); } catch {}
+      if (typeof ch.applyPose === 'function') try { ch.applyPose(); } catch {}
+    }
+    if (typeof obj.skin === 'function') try { obj.skin(); } catch {}
+    if (typeof obj.updateSkinning === 'function') try { obj.updateSkinning(); } catch {}
+    if (typeof obj.updateMatrices === 'function') try { obj.updateMatrices(); } catch {}
+  }
+
   function attachCharacter(item) {
     if (!item || item.ik) return;
     const rig = mapCharacterRig(item.object);
@@ -164,6 +245,14 @@ export function createIKManager(ctx) {
       handles.rightHand = createHandle(item, 'rightHand');
       handles.rightElbow = createHandle(item, 'rightElbow');
     }
+    if (rig.map.leftThigh && rig.map.leftCalf && rig.map.leftFoot) {
+      handles.leftKnee = createHandle(item, 'leftKnee');
+      handles.leftFoot = createHandle(item, 'leftFoot');
+    }
+    if (rig.map.rightThigh && rig.map.rightCalf && rig.map.rightFoot) {
+      handles.rightKnee = createHandle(item, 'rightKnee');
+      handles.rightFoot = createHandle(item, 'rightFoot');
+    }
     if (rig.map.head) handles.head = createHandle(item, 'head');
     if (rig.map.hips) handles.hips = createHandle(item, 'hips');
 
@@ -175,14 +264,18 @@ export function createIKManager(ctx) {
       animActive: false,
       poseAppliedThisFrame: false,
 
-      // Balance spring physics (hips + torso counter-lean)
+      // Upper torso lean from arm over-pull (avoids root floor sliding!)
+      torsoPullLean: new THREE.Vector2(0, 0),
+
+      // Balance spring physics (hips sway over planted feet)
       hipDisp: new THREE.Vector2(0, 0),
       hipVel: new THREE.Vector2(0, 0),
-      hipGrabOffset: new THREE.Vector2(0, 0),
-      hipPushed: false,
-      headGrabWeight: 0,
+      headTouchOffset: new THREE.Vector2(0, 0),
 
-      // Natural periodic blink & talking micro-motion
+      // Direct hand touch deflection on arms
+      handTouchTimer: { left: 0, right: 0 },
+
+      // Blink & talk cadence
       blinkTimer: 1.5 + Math.random() * 2.5,
       blinkAmount: 0,
       talkPhase: Math.random() * 6.28
@@ -190,17 +283,34 @@ export function createIKManager(ctx) {
 
     item.ik = ikState;
 
-    // Hook @viggle/splat-engine-three's post-animation 'update' event so bone overrides
-    // happen right after clip evaluation and BEFORE splat skinning!
+    // Hook VSPLAT's internal character skinning method if present so IK edits apply BEFORE GPU upload!
+    const ch = item.object.character;
+    if (ch && typeof ch.skin === 'function' && !ch._ikHooked) {
+      const origSkin = ch.skin.bind(ch);
+      ch._ikHooked = true;
+      ch.skin = (...args) => {
+        if (item.ik && !item.ik.poseAppliedThisFrame) {
+          applyCharacterPose(item, false);
+          item.ik.poseAppliedThisFrame = true;
+        }
+        return origSkin(...args);
+      };
+    }
+
+    // Also subscribe to VSPLAT 'update' listener & flush skinning after pose edits
     if (item.type === 'VSPLAT' && typeof item.object.addEventListener === 'function') {
       const listener = () => {
         if (!item.ik) return;
-        applyCharacterPose(item);
-        item.ik.poseAppliedThisFrame = true;
+        if (!item.ik.poseAppliedThisFrame) {
+          applyCharacterPose(item, true);
+          item.ik.poseAppliedThisFrame = true;
+        }
       };
       item.object.addEventListener('update', listener);
       ikState.vsplatListener = listener;
     }
+
+    console.log(`[IK Rig] ${item.name}:`, rig.rigSummary, Object.keys(handles));
   }
 
   function detachCharacter(item) {
@@ -217,7 +327,7 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 3. Analytical World-Space Bone Solvers (Rig-Axis Agnostic)
+  // 3. Rig-Axis Agnostic Analytical 2-Bone Limb Solver (Arms & Legs)
   // ------------------------------------------------------------------
   const _vA = new THREE.Vector3();
   const _vB = new THREE.Vector3();
@@ -231,7 +341,7 @@ export function createIKManager(ctx) {
   const _ortho = new THREE.Vector3();
   const _des1 = new THREE.Vector3();
   const _des2 = new THREE.Vector3();
-  const _desElbow = new THREE.Vector3();
+  const _desMid = new THREE.Vector3();
   const _qParent = new THREE.Quaternion();
   const _qWorld = new THREE.Quaternion();
   const _qDelta = new THREE.Quaternion();
@@ -242,6 +352,8 @@ export function createIKManager(ctx) {
   const _charFwd = new THREE.Vector3();
   const _charRight = new THREE.Vector3();
   const _up = new THREE.Vector3(0, 1, 0);
+  const _footLPos = new THREE.Vector3();
+  const _footRPos = new THREE.Vector3();
 
   function getCharacterAxes(item) {
     const m = item.ik.rig.map;
@@ -252,7 +364,17 @@ export function createIKManager(ctx) {
       _charRight.y = 0;
       if (_charRight.lengthSq() > 1e-5) {
         _charRight.normalize();
-        // (left - right) x Up = character's anatomical forward
+        _charFwd.crossVectors(_charRight, _up).normalize();
+        return;
+      }
+    }
+    if (m.leftThigh && m.rightThigh) {
+      m.leftThigh.getWorldPosition(_vA);
+      m.rightThigh.getWorldPosition(_vB);
+      _charRight.subVectors(_vA, _vB);
+      _charRight.y = 0;
+      if (_charRight.lengthSq() > 1e-5) {
+        _charRight.normalize();
         _charFwd.crossVectors(_charRight, _up).normalize();
         return;
       }
@@ -265,7 +387,6 @@ export function createIKManager(ctx) {
     _charRight.crossVectors(_up, _charFwd).normalize();
   }
 
-  // Blend a world-space swing rotation onto a bone on top of its animated local quaternion
   function applyWorldSwingToBone(bone, fromDirWorld, toDirWorld, weight) {
     if (!bone || weight <= 0.001) return;
     if (fromDirWorld.lengthSq() < 1e-6 || toDirWorld.lengthSq() < 1e-6) return;
@@ -285,13 +406,13 @@ export function createIKManager(ctx) {
     bone.updateMatrixWorld(true);
   }
 
-  // Two-bone analytical arm solver starting from current animated pose
-  function solveTwoBoneArm(item, upperBone, foreBone, handBone, handTargetWorld, armWeight, elbowHandle) {
-    if (!upperBone || !foreBone || !handBone || armWeight <= 0.005) return;
+  // Generic 2-bone solver: works for BOTH Arms (elbow pole back+down) and Legs (knee pole forward!)
+  function solveTwoBoneLimb(item, rootBone, midBone, endBone, endTargetWorld, limbWeight, midHandle, isLeg, isLeft) {
+    if (!rootBone || !midBone || !endBone || limbWeight <= 0.005) return;
 
-    upperBone.getWorldPosition(_vA); // shoulder
-    foreBone.getWorldPosition(_vB);  // elbow
-    handBone.getWorldPosition(_vC);  // wrist
+    rootBone.getWorldPosition(_vA);
+    midBone.getWorldPosition(_vB);
+    endBone.getWorldPosition(_vC);
 
     const L1 = _vA.distanceTo(_vB);
     const L2 = _vB.distanceTo(_vC);
@@ -302,31 +423,30 @@ export function createIKManager(ctx) {
 
     const maxReach = (L1 + L2) * 0.992;
     const minReach = Math.abs(L1 - L2) + 0.02;
-    const rawDist = _vA.distanceTo(handTargetWorld);
+    const rawDist = _vA.distanceTo(endTargetWorld);
     const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach);
 
-    _toTgt.subVectors(handTargetWorld, _vA).normalize();
+    _toTgt.subVectors(endTargetWorld, _vA).normalize();
 
-    // Natural anatomical elbow pole (back + down + outward), overridden if user grabs elbow!
     getCharacterAxes(item);
-    const isLeft = (upperBone === item.ik.rig.map.leftUpperArm);
     const sideSign = isLeft ? 1 : -1;
 
-    if (elbowHandle && elbowHandle.weight > 0.01) {
-      _pole.subVectors(elbowHandle.target, _vA);
-      // Blend grabbed elbow pole with natural hint
-      _vD.copy(_charFwd).multiplyScalar(-0.65).addScaledVector(_up, -0.7).addScaledVector(_charRight, sideSign * 0.35);
-      _pole.normalize().lerp(_vD.normalize(), 1 - elbowHandle.weight);
+    if (midHandle && midHandle.weight > 0.01) {
+      _pole.subVectors(midHandle.target, _vA).normalize();
+    } else if (isLeg) {
+      // Anatomical knee pole: strictly FORWARD (+charFwd) + slight outward
+      _vD.copy(_charFwd).multiplyScalar(0.92).addScaledVector(_charRight, sideSign * 0.14).normalize();
+      _pole.copy(_dir1).lerp(_vD, 0.72).normalize();
     } else {
-      // Blend current animated elbow direction with natural anatomical back-down hint
+      // Anatomical elbow pole: BACK + DOWN + slight outward
       _vD.copy(_charFwd).multiplyScalar(-0.65).addScaledVector(_up, -0.70).addScaledVector(_charRight, sideSign * 0.35).normalize();
-      _pole.copy(_dir1).lerp(_vD, 0.55).normalize();
+      _pole.copy(_dir1).lerp(_vD, 0.58).normalize();
     }
 
-    // Orthogonalize pole against shoulder->target axis
     _ortho.copy(_pole).addScaledVector(_toTgt, -_pole.dot(_toTgt));
     if (_ortho.lengthSq() < 1e-5) {
-      _ortho.set(0, -1, 0).addScaledVector(_toTgt, -_toTgt.y * -1);
+      _ortho.copy(isLeg ? _charFwd : _up);
+      _ortho.addScaledVector(_toTgt, -_ortho.dot(_toTgt));
       if (_ortho.lengthSq() < 1e-5) _ortho.set(1, 0, 0);
     }
     _ortho.normalize();
@@ -335,21 +455,20 @@ export function createIKManager(ctx) {
     const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
 
     _des1.copy(_toTgt).multiplyScalar(cosAlpha).addScaledVector(_ortho, sinAlpha).normalize();
-    _desElbow.copy(_vA).addScaledVector(_des1, L1);
-    _des2.subVectors(handTargetWorld, _desElbow);
+    _desMid.copy(_vA).addScaledVector(_des1, L1);
+    _des2.subVectors(endTargetWorld, _desMid);
     if (_des2.lengthSq() < 1e-6) _des2.copy(_des1);
     else _des2.normalize();
 
-    // Apply shoulder swing, then recompute elbow->hand to apply forearm swing
-    applyWorldSwingToBone(upperBone, _dir1, _des1, armWeight);
-    foreBone.getWorldPosition(_vB);
-    handBone.getWorldPosition(_vC);
+    applyWorldSwingToBone(rootBone, _dir1, _des1, limbWeight);
+    midBone.getWorldPosition(_vB);
+    endBone.getWorldPosition(_vC);
     _dir2.subVectors(_vC, _vB).normalize();
-    applyWorldSwingToBone(foreBone, _dir2, _des2, armWeight);
+    applyWorldSwingToBone(midBone, _dir2, _des2, limbWeight);
   }
 
   // ------------------------------------------------------------------
-  // 4. Lip-Sync & Natural Blinking (VSPLAT MetaHuman + GLB Morphs)
+  // 4. Lip-Sync & Natural Blinking
   // ------------------------------------------------------------------
   const JAW_MORPH_RE = /^(jawopen|mouthopen|viseme_aa|viseme_a|aa|oh|o|mouth_open|v_aa)$/i;
   const WIDE_MORPH_RE = /^(mouthsmile|mouthstretch|viseme_ee|viseme_ih|ee|ih|smile)$/i;
@@ -360,17 +479,14 @@ export function createIKManager(ctx) {
     const m = ik.rig.map;
     const sp = ik.speech || { open: 0, wide: 0, pucker: 0, energy: 0 };
 
-    // 1) MetaHuman / VSPLAT Jaw & Lip Bones
     if (m.jaw) {
-      // MetaHuman jaw opens around local Z or X depending on joint orientation;
-      // use negative/positive pitch cleanly (MetaHuman FACIAL_C_Jaw opens by rotating +Z or +X)
-      const jawAngle = sp.open * 0.34;
+      const jawAngle = sp.open * 0.36;
       _euler.set(jawAngle * 0.85, 0, jawAngle * 0.15, 'XYZ');
       _qEuler.setFromEuler(_euler);
       m.jaw.quaternion.multiply(_qEuler);
     }
     if (m.lowerLip) {
-      _euler.set(sp.open * 0.22 + sp.pucker * 0.10, 0, 0, 'XYZ');
+      _euler.set(sp.open * 0.24 + sp.pucker * 0.10, 0, 0, 'XYZ');
       _qEuler.setFromEuler(_euler);
       m.lowerLip.quaternion.multiply(_qEuler);
     }
@@ -380,7 +496,7 @@ export function createIKManager(ctx) {
       m.upperLip.quaternion.multiply(_qEuler);
     }
     if (m.leftLipCorner && m.rightLipCorner) {
-      const spread = (sp.wide - sp.pucker) * 0.16;
+      const spread = (sp.wide - sp.pucker) * 0.18;
       _euler.set(0, spread, 0, 'XYZ');
       _qEuler.setFromEuler(_euler);
       m.leftLipCorner.quaternion.multiply(_qEuler);
@@ -389,32 +505,25 @@ export function createIKManager(ctx) {
       m.rightLipCorner.quaternion.multiply(_qEuler);
     }
 
-    // Subtle eyelid blink
     if (m.eyelids.length > 0 && ik.blinkAmount > 0.01) {
       _euler.set(ik.blinkAmount * 0.42, 0, 0, 'XYZ');
       _qEuler.setFromEuler(_euler);
       for (const lid of m.eyelids) lid.quaternion.multiply(_qEuler);
     }
 
-    // 2) GLB Morph Targets (if present)
     for (const mesh of ik.rig.morphMeshes) {
       const dict = mesh.morphTargetDictionary;
       const inf = mesh.morphTargetInfluences;
       for (const [name, idx] of Object.entries(dict)) {
-        if (JAW_MORPH_RE.test(name)) {
-          inf[idx] = THREE.MathUtils.clamp(sp.open * 0.95, 0, 1);
-        } else if (WIDE_MORPH_RE.test(name)) {
-          inf[idx] = THREE.MathUtils.clamp(sp.wide * 0.65, 0, 1);
-        } else if (PUCKER_MORPH_RE.test(name)) {
-          inf[idx] = THREE.MathUtils.clamp(sp.pucker * 0.70, 0, 1);
-        }
+        if (JAW_MORPH_RE.test(name)) inf[idx] = THREE.MathUtils.clamp(sp.open * 0.95, 0, 1);
+        else if (WIDE_MORPH_RE.test(name)) inf[idx] = THREE.MathUtils.clamp(sp.wide * 0.65, 0, 1);
+        else if (PUCKER_MORPH_RE.test(name)) inf[idx] = THREE.MathUtils.clamp(sp.pucker * 0.70, 0, 1);
       }
     }
 
-    // 3) Subtle natural head talking cadence when speaking (works on all rigs including 86-joint body!)
     if (m.head && sp.energy > 0.04) {
-      const nod = Math.sin(ik.talkPhase * 2.2) * sp.energy * 0.045;
-      const tilt = Math.cos(ik.talkPhase * 1.3) * sp.energy * 0.03;
+      const nod = Math.sin(ik.talkPhase * 2.2) * sp.energy * 0.048;
+      const tilt = Math.cos(ik.talkPhase * 1.3) * sp.energy * 0.032;
       _euler.set(nod, 0, tilt, 'XYZ');
       _qEuler.setFromEuler(_euler);
       m.head.quaternion.multiply(_qEuler);
@@ -422,26 +531,42 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 5. Full Post-Animation Character Pose Pass (Animation Priority!)
+  // 5. Full Post-Animation Character Pose Pass (Animation Priority + Planted Feet!)
   // ------------------------------------------------------------------
-  function applyCharacterPose(item) {
+  function applyCharacterPose(item, shouldFlushSkin = true) {
     const ik = item.ik;
     if (!ik) return;
     const m = ik.rig.map;
     const scale = Math.max(0.05, item.object.scale.x);
 
-    // Animation-priority cap: when an animation is actively playing,
-    // cap IK/LookAt influence so the animation remains primary and readable
-    const animCap = ik.animActive ? 0.68 : 0.92;
+    // Animation stays prioritized: grabbed limbs still let the rest of the body animate!
+    const limbAnimCap = ik.animActive ? 0.78 : 0.94;
+    const lookAnimCap = ik.animActive ? 0.62 : 0.88;
 
     item.object.updateMatrixWorld(true);
     getCharacterAxes(item);
 
-    // A) Push & Balance Reaction on Hips + Spine Counter-Lean
+    // Snapshot the animated foot world positions BEFORE hip sway so feet stay planted on floor!
+    const hasLegL = !!(m.leftThigh && m.leftCalf && m.leftFoot);
+    const hasLegR = !!(m.rightThigh && m.rightCalf && m.rightFoot);
+    if (hasLegL) {
+      m.leftFoot.getWorldPosition(_footLPos);
+      const fy = getFloorYAt ? getFloorYAt(_footLPos.x, _footLPos.z) : item.object.position.y;
+      _footLPos.y = Math.max(fy + 0.05 * scale, _footLPos.y);
+    }
+    if (hasLegR) {
+      m.rightFoot.getWorldPosition(_footRPos);
+      const fy = getFloorYAt ? getFloorYAt(_footRPos.x, _footRPos.z) : item.object.position.y;
+      _footRPos.y = Math.max(fy + 0.05 * scale, _footRPos.y);
+    }
+
+    // A) Push & Balance Sway on Hips + Spine Lean (root NEVER slides on floor!)
     const dispMag = ik.hipDisp.length();
+    const leanMag = ik.torsoPullLean.length();
+
     if (m.hips && dispMag > 0.001) {
-      // Convert world X/Z displacement into hips parent local space
-      _vA.set(ik.hipDisp.x, -Math.min(0.14 * scale, dispMag * 0.25), ik.hipDisp.y);
+      const dipY = -Math.min(0.14 * scale, dispMag * 0.28);
+      _vA.set(ik.hipDisp.x, dipY, ik.hipDisp.y);
       if (m.hips.parent) {
         m.hips.parent.getWorldQuaternion(_qParent);
         const parentScale = m.hips.parent.getWorldScale(_vB);
@@ -451,27 +576,61 @@ export function createIKManager(ctx) {
       m.hips.position.add(_vA);
       m.hips.updateMatrixWorld(true);
 
-      // Counter-balance lean on spine/chest (torso tilts opposite push to keep center of mass balanced)
-      const leanStrength = THREE.MathUtils.clamp(dispMag / (0.32 * scale), 0, 1) * 0.28;
+      // Counter-balance lean on spine/chest (merges cleanly over ongoing animation!)
+      const leanStrength = THREE.MathUtils.clamp(dispMag / (0.28 * scale), 0, 1) * 0.30;
       if (leanStrength > 0.002) {
         _vC.set(-ik.hipDisp.x, 0, -ik.hipDisp.y).normalize();
-        // World direction leaning slightly away from hip push
         _vD.copy(_up).addScaledVector(_vC, leanStrength).normalize();
-        if (m.spine) applyWorldSwingToBone(m.spine, _up, _vD, 0.55);
-        if (m.chest) applyWorldSwingToBone(m.chest, _up, _vD, 0.45);
+        if (m.spine) applyWorldSwingToBone(m.spine, _up, _vD, ik.animActive ? 0.45 : 0.65);
+        if (m.chest) applyWorldSwingToBone(m.chest, _up, _vD, ik.animActive ? 0.38 : 0.55);
       }
     }
 
-    // B) Viewer Look-At (Neck + Head) OR Grabbed Head Target
+    // Upper-body lean toward over-pulled arm (without sliding root/feet on floor!)
+    if (leanMag > 0.002) {
+      _vC.set(ik.torsoPullLean.x, 0, ik.torsoPullLean.y);
+      _vD.copy(_up).add(_vC).normalize();
+      if (m.spine) applyWorldSwingToBone(m.spine, _up, _vD, 0.52);
+      if (m.chest) applyWorldSwingToBone(m.chest, _up, _vD, 0.45);
+    }
+
+    // B) Planted-Foot / Knee & Foot IK
+    const lf = ik.handles.leftFoot;
+    const lk = ik.handles.leftKnee;
+    if (hasLegL) {
+      if (lf && (lf.weight > 0.005 || (lk && lk.weight > 0.005))) {
+        const w = Math.min(limbAnimCap, Math.max(lf.weight, (lk?.weight || 0) * 0.75));
+        const tgt = lf.weight > 0.005 ? lf.target : _footLPos;
+        solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, tgt, w, lk, true, true);
+      } else if (dispMag > 0.004) {
+        // Keep left foot planted on floor while hips sway for balance!
+        const plantW = THREE.MathUtils.clamp(dispMag / (0.12 * scale), 0, 0.85);
+        solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, _footLPos, plantW, null, true, true);
+      }
+    }
+
+    const rf = ik.handles.rightFoot;
+    const rk = ik.handles.rightKnee;
+    if (hasLegR) {
+      if (rf && (rf.weight > 0.005 || (rk && rk.weight > 0.005))) {
+        const w = Math.min(limbAnimCap, Math.max(rf.weight, (rk?.weight || 0) * 0.75));
+        const tgt = rf.weight > 0.005 ? rf.target : _footRPos;
+        solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, tgt, w, rk, true, false);
+      } else if (dispMag > 0.004) {
+        // Keep right foot planted on floor while hips sway for balance!
+        const plantW = THREE.MathUtils.clamp(dispMag / (0.12 * scale), 0, 0.85);
+        solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, _footRPos, plantW, null, true, false);
+      }
+    }
+
+    // C) Viewer Look-At (active even during animations!) OR Grabbed Head
     const headHandle = ik.handles.head;
     if (m.head) {
       if (headHandle && headHandle.weight > 0.01) {
-        // User grabbed the head: look toward grabbed head offset / aim
         m.head.getWorldPosition(_vA);
         _vB.subVectors(headHandle.target, _vA);
         if (_vB.lengthSq() > 1e-4) {
           _vB.normalize();
-          // Blend neck + head gently toward pulled head direction
           _vC.copy(_charFwd).lerp(_vB, 0.65).normalize();
           if (m.neck) applyWorldSwingToBone(m.neck, _charFwd, _vC, headHandle.weight * 0.40);
           applyWorldSwingToBone(m.head, _charFwd, _vC, headHandle.weight * 0.72);
@@ -483,91 +642,94 @@ export function createIKManager(ctx) {
         const dist = _vB.length();
         if (dist > 0.15) {
           _vB.divideScalar(dist);
-          // Clamp horizontal yaw (±62 deg) and vertical pitch (±32 deg) relative to character forward
           const fwdDot = _vB.dot(_charFwd);
           const rightDot = _vB.dot(_charRight);
-          const yaw = THREE.MathUtils.clamp(Math.atan2(rightDot, Math.max(0.05, fwdDot)), -1.08, 1.08);
-          const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_vB.y, -0.95, 0.95)), -0.56, 0.56);
+          const yaw = THREE.MathUtils.clamp(Math.atan2(rightDot, Math.max(0.05, fwdDot)), -1.10, 1.10);
+          const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_vB.y, -0.95, 0.95)), -0.58, 0.58);
 
-          // Only turn if viewer is mostly in front/side hemisphere
-          if (fwdDot > -0.35) {
+          if (fwdDot > -0.45) {
             const cosP = Math.cos(pitch);
             _vC.copy(_charFwd).multiplyScalar(Math.cos(yaw) * cosP)
               .addScaledVector(_charRight, Math.sin(yaw) * cosP)
               .addScaledVector(_up, Math.sin(pitch))
               .normalize();
-            const lookW = ik.animActive ? 0.48 : 0.82;
-            if (m.neck) applyWorldSwingToBone(m.neck, _charFwd, _vC, lookW * 0.36);
-            applyWorldSwingToBone(m.head, _charFwd, _vC, lookW * 0.64);
+            if (m.neck) applyWorldSwingToBone(m.neck, _charFwd, _vC, lookAnimCap * 0.36);
+            applyWorldSwingToBone(m.head, _charFwd, _vC, lookAnimCap * 0.64);
           }
         }
       }
     }
 
-    // C) Left & Right Arm Two-Bone IK (Hands & Elbows)
+    // D) Left & Right Arm 2-Bone IK (Hands & Elbows)
     const lh = ik.handles.leftHand;
     const le = ik.handles.leftElbow;
     if (lh && (lh.weight > 0.005 || (le && le.weight > 0.005))) {
-      const w = Math.min(animCap, Math.max(lh.weight, (le?.weight || 0) * 0.75));
-      if (!lh.grabbed && le && le.grabbed) {
-        // If only elbow is grabbed, keep hand near its current animated position
-        m.leftHand.getWorldPosition(lh.target);
-      }
-      solveTwoBoneArm(item, m.leftUpperArm, m.leftForeArm, m.leftHand, lh.target, w, le);
+      const w = Math.min(limbAnimCap, Math.max(lh.weight, (le?.weight || 0) * 0.75));
+      if (!lh.grabbed && le && le.grabbed) m.leftHand.getWorldPosition(lh.target);
+      solveTwoBoneArmWrapper(item, m.leftUpperArm, m.leftForeArm, m.leftHand, lh.target, w, le, true);
     }
 
     const rh = ik.handles.rightHand;
     const re = ik.handles.rightElbow;
     if (rh && (rh.weight > 0.005 || (re && re.weight > 0.005))) {
-      const w = Math.min(animCap, Math.max(rh.weight, (re?.weight || 0) * 0.75));
-      if (!rh.grabbed && re && re.grabbed) {
-        m.rightHand.getWorldPosition(rh.target);
-      }
-      solveTwoBoneArm(item, m.rightUpperArm, m.rightForeArm, m.rightHand, rh.target, w, re);
+      const w = Math.min(limbAnimCap, Math.max(rh.weight, (re?.weight || 0) * 0.75));
+      if (!rh.grabbed && re && re.grabbed) m.rightHand.getWorldPosition(rh.target);
+      solveTwoBoneArmWrapper(item, m.rightUpperArm, m.rightForeArm, m.rightHand, rh.target, w, re, false);
     }
 
-    // D) Lip-Sync & Blinking on top
+    // E) Facial Lip-Sync & Blink
     applyFacialLipSync(item);
 
-    // Ensure skeleton matrices match final pose
-    item.object.updateMatrixWorld(true);
-    if (item.object.skeleton) {
-      try { item.object.skeleton.update(); } catch {}
+    if (shouldFlushSkin) {
+      flushVSplatSkinning(item);
     }
   }
 
+  function solveTwoBoneArmWrapper(item, upper, fore, hand, target, w, elbowHandle, isLeft) {
+    solveTwoBoneLimb(item, upper, fore, hand, target, w, elbowHandle, false, isLeft);
+  }
+
   // ------------------------------------------------------------------
-  // 6. Physics & Relaxation Step + Handle Visual Sync
+  // 6. Physics & Relaxation Step + Handle Visuals
   // ------------------------------------------------------------------
   function stepCharacterPhysics(item, dt) {
     const ik = item.ik;
     if (!ik) return;
     const scale = Math.max(0.05, item.object.scale.x);
 
-    // Talk & Blink timers
     ik.talkPhase += dt * (4.0 + (ik.speech?.energy || 0) * 8.0);
     ik.blinkTimer -= dt;
-    if (ik.blinkTimer <= 0) {
-      ik.blinkTimer = 2.6 + Math.random() * 3.0;
-    }
+    if (ik.blinkTimer <= 0) ik.blinkTimer = 2.6 + Math.random() * 3.0;
     ik.blinkAmount = ik.blinkTimer < 0.14 ? Math.sin((ik.blinkTimer / 0.14) * Math.PI) : 0;
 
-    // 1) Relax ungrabbed limb weights smoothly back toward 0 (animation takes back over!)
-    for (const h of Object.values(ik.handles)) {
-      if (h.grabbed) {
-        h.weight = THREE.MathUtils.lerp(h.weight, 1.0, 1 - Math.exp(-16 * dt));
+    // Decay hand-touch deflection timers
+    for (const side of ['left', 'right']) {
+      if (ik.handTouchTimer[side] > 0) ik.handTouchTimer[side] = Math.max(0, ik.handTouchTimer[side] - dt);
+    }
+
+    // Relax ungrabbed limb weights smoothly back into animation
+    for (const [part, h] of Object.entries(ik.handles)) {
+      const touched = (part === 'leftHand' && ik.handTouchTimer.left > 0) ||
+        (part === 'rightHand' && ik.handTouchTimer.right > 0);
+      if (h.grabbed || touched) {
+        h.weight = THREE.MathUtils.lerp(h.weight, touched ? 0.75 : 1.0, 1 - Math.exp(-16 * dt));
       } else {
-        h.weight = THREE.MathUtils.lerp(h.weight, 0.0, 1 - Math.exp(-5.5 * dt));
+        h.weight = THREE.MathUtils.lerp(h.weight, 0.0, 1 - Math.exp(-5.0 * dt));
         if (h.weight < 0.003) h.weight = 0;
       }
     }
 
-    // 2) Hip Balance Spring-Damper Recovery
+    // Relax torso over-pull lean back to upright
+    const anyArmGrabbed = ik.handles.leftHand?.grabbed || ik.handles.rightHand?.grabbed;
+    if (!anyArmGrabbed) {
+      ik.torsoPullLean.lerp(_vE.set(0, 0), 1 - Math.exp(-7.5 * dt));
+    }
+
+    // Hip Balance Spring-Damper Recovery
     const hipsGrabbed = ik.handles.hips?.grabbed;
     if (!hipsGrabbed) {
-      // Stiff spring trying to recover center-of-mass balance over feet
-      const stiffness = 38.0;
-      const damping = 8.4;
+      const stiffness = 36.0;
+      const damping = 7.8;
       const ax = -stiffness * ik.hipDisp.x - damping * ik.hipVel.x;
       const az = -stiffness * ik.hipDisp.y - damping * ik.hipVel.y;
       ik.hipVel.x += ax * dt;
@@ -581,17 +743,14 @@ export function createIKManager(ctx) {
       }
     }
 
-    // Clamp max sway so character bends realistically instead of flying off feet
-    const maxSway = 0.34 * scale;
-    if (ik.hipDisp.length() > maxSway) {
-      ik.hipDisp.setLength(maxSway);
-    }
+    const maxSway = 0.28 * scale;
+    if (ik.hipDisp.length() > maxSway) ik.hipDisp.setLength(maxSway);
   }
 
   function updateHandleVisuals(item) {
     const ik = item.ik;
     if (!ik) return;
-    const show = ikMode && item.object.visible;
+    const show = ikMode && item.object.visible && item.classification === 'character';
     const m = ik.rig.map;
     const scale = Math.max(0.1, item.object.scale.x);
 
@@ -600,6 +759,10 @@ export function createIKManager(ctx) {
       rightHand: m.rightHand,
       leftElbow: m.leftForeArm,
       rightElbow: m.rightForeArm,
+      leftKnee: m.leftCalf,
+      rightKnee: m.rightCalf,
+      leftFoot: m.leftFoot,
+      rightFoot: m.rightFoot,
       head: m.head,
       hips: m.hips
     };
@@ -616,8 +779,8 @@ export function createIKManager(ctx) {
       const isHover = (hoveredHandle === h);
       const isGrab = h.grabbed;
       h.mesh.material.color.setHex(isGrab ? 0xf43f5e : (isHover ? 0xffffff : h.baseColor));
-      h.mesh.material.opacity = isGrab || isHover ? 0.95 : 0.72;
-      const visualScale = scale * (isGrab ? 1.35 : isHover ? 1.25 : 1.0);
+      h.mesh.material.opacity = isGrab || isHover ? 0.95 : 0.74;
+      const visualScale = scale * (isGrab ? 1.35 : isHover ? 1.25 : 0.95);
       h.mesh.scale.setScalar(THREE.MathUtils.clamp(visualScale, 0.35, 3.5));
     }
   }
@@ -627,9 +790,8 @@ export function createIKManager(ctx) {
       if (!item.ik) continue;
       stepCharacterPhysics(item, dt);
 
-      // Apply pose if not already applied inside VSPLAT's 'update' listener this frame
       if (item.object.visible && !item.ik.poseAppliedThisFrame) {
-        applyCharacterPose(item);
+        applyCharacterPose(item, true);
       }
       item.ik.poseAppliedThisFrame = false;
 
@@ -638,7 +800,77 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 7. VR Grab / Push Interaction API (called by toolbar.js)
+  // 7. Character Collision Capsules & Realistic Hand Touch (for hands.js)
+  // ------------------------------------------------------------------
+  const _capA = new THREE.Vector3();
+  const _capB = new THREE.Vector3();
+
+  function getCharacterBodyCapsules(item) {
+    const out = [];
+    if (!item?.ik || !item.object.visible || item.classification !== 'character') return out;
+    const m = item.ik.rig.map;
+    const s = Math.max(0.1, item.object.scale.x);
+
+    const addSeg = (part, b1, b2, r) => {
+      if (!b1 || !b2) return;
+      b1.getWorldPosition(_capA);
+      b2.getWorldPosition(_capB);
+      out.push({ item, part, a: _capA.clone(), b: _capB.clone(), r: r * s });
+    };
+
+    if (m.hips && m.chest) addSeg('torso', m.hips, m.chest, 0.14);
+    if (m.head) {
+      m.head.getWorldPosition(_capA);
+      _capB.copy(_capA);
+      _capB.y += 0.14 * s;
+      out.push({ item, part: 'head', a: _capA.clone(), b: _capB.clone(), r: 0.11 * s });
+    }
+    addSeg('leftArm', m.leftUpperArm, m.leftForeArm, 0.058);
+    addSeg('leftArm', m.leftForeArm, m.leftHand, 0.052);
+    addSeg('rightArm', m.rightUpperArm, m.rightForeArm, 0.058);
+    addSeg('rightArm', m.rightForeArm, m.rightHand, 0.052);
+    addSeg('leftLeg', m.leftThigh, m.leftCalf, 0.075);
+    addSeg('leftLeg', m.leftCalf, m.leftFoot, 0.062);
+    addSeg('rightLeg', m.rightThigh, m.rightCalf, 0.075);
+    addSeg('rightLeg', m.rightCalf, m.rightFoot, 0.062);
+
+    // Fallback capsule if no bones mapped
+    if (out.length === 0) {
+      const p = item.object.position;
+      out.push({
+        item, part: 'torso',
+        a: new THREE.Vector3(p.x, p.y + 0.25 * s, p.z),
+        b: new THREE.Vector3(p.x, p.y + 1.55 * s, p.z),
+        r: 0.24 * s
+      });
+    }
+    return out;
+  }
+
+  function collideVRHandWithCharacter(item, part, contactPt, handVel, handDelta, dt) {
+    const ik = item?.ik;
+    if (!ik) return;
+    const scale = Math.max(0.1, item.object.scale.x);
+    const speed = handVel.length();
+
+    if (part === 'leftArm' && ik.handles.leftHand && !ik.handles.leftHand.grabbed) {
+      ik.handles.leftHand.target.copy(contactPt).addScaledVector(handDelta, 1.5);
+      ik.handTouchTimer.left = 0.14;
+    } else if (part === 'rightArm' && ik.handles.rightHand && !ik.handles.rightHand.grabbed) {
+      ik.handles.rightHand.target.copy(contactPt).addScaledVector(handDelta, 1.5);
+      ik.handTouchTimer.right = 0.14;
+    } else if (part === 'torso' || part === 'head') {
+      const pushFactor = part === 'head' ? 0.55 : 0.95;
+      const impulse = Math.min(2.8, 0.45 + speed * 0.45) * pushFactor;
+      ik.hipVel.x += handVel.x * impulse * dt * 8.0;
+      ik.hipVel.y += handVel.z * impulse * dt * 8.0;
+      ik.hipDisp.x = THREE.MathUtils.clamp(ik.hipDisp.x + handDelta.x * 0.45 * pushFactor, -0.28 * scale, 0.28 * scale);
+      ik.hipDisp.y = THREE.MathUtils.clamp(ik.hipDisp.y + handDelta.z * 0.45 * pushFactor, -0.28 * scale, 0.28 * scale);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 8. VR / Desktop Grab & Push Interaction API
   // ------------------------------------------------------------------
   const _pt = new THREE.Vector3();
   const _closest = new THREE.Vector3();
@@ -649,7 +881,7 @@ export function createIKManager(ctx) {
     let bestScore = Infinity;
 
     for (const item of getItems()) {
-      if (!item.ik || !item.object.visible) continue;
+      if (!item.ik || !item.object.visible || item.classification !== 'character') continue;
       const scale = Math.max(0.1, item.object.scale.x);
       const directRadius = 0.16 * Math.min(2.0, scale);
       const rayRadius = 0.15 * Math.min(2.5, scale);
@@ -658,22 +890,14 @@ export function createIKManager(ctx) {
         if (!h.mesh.visible) continue;
         h.mesh.getWorldPosition(_pt);
 
-        // 1) Direct hand proximity grab (reach out and grab!)
         if (handWorldPos) {
           const handDist = handWorldPos.distanceTo(_pt);
           if (handDist < directRadius && handDist < bestScore) {
             bestScore = handDist;
-            best = {
-              handle: h,
-              item,
-              dist: handDist,
-              point: _pt.clone(),
-              directHand: true
-            };
+            best = { handle: h, item, dist: handDist, point: _pt.clone(), directHand: true };
           }
         }
 
-        // 2) Ray grab from comfortable distance
         const distAlongRay = ray.origin.distanceTo(_pt);
         ray.closestPointToPoint(_pt, _closest);
         const rayPerpDist = _closest.distanceTo(_pt);
@@ -681,13 +905,7 @@ export function createIKManager(ctx) {
           const score = rayPerpDist + distAlongRay * 0.02;
           if (score < bestScore) {
             bestScore = score;
-            best = {
-              handle: h,
-              item,
-              dist: distAlongRay,
-              point: _pt.clone(),
-              directHand: false
-            };
+            best = { handle: h, item, dist: distAlongRay, point: _pt.clone(), directHand: false };
           }
         }
       }
@@ -699,15 +917,6 @@ export function createIKManager(ctx) {
     if (!handle) return;
     handle.grabbed = true;
     handle.target.copy(worldPoint);
-
-    const ik = handle.item.ik;
-    if (handle.part === 'hips' && ik) {
-      handle.mesh.getWorldPosition(_pt);
-      ik.hipGrabOffset.set(
-        ik.hipDisp.x - (worldPoint.x - _pt.x),
-        ik.hipDisp.y - (worldPoint.z - _pt.z)
-      );
-    }
   }
 
   function moveGrab(handle, worldPoint, dt) {
@@ -720,28 +929,24 @@ export function createIKManager(ctx) {
     const m = ik.rig.map;
     const scale = Math.max(0.1, item.object.scale.x);
 
-    // Push & Balance physics reaction when pushing Hips, Head, or over-pulling an Arm!
     if (handle.part === 'hips') {
       handle.mesh.getWorldPosition(_pt);
       const dx = worldPoint.x - _pt.x;
       const dz = worldPoint.z - _pt.z;
-      const targetX = THREE.MathUtils.clamp(ik.hipDisp.x + dx * 0.55, -0.34 * scale, 0.34 * scale);
-      const targetZ = THREE.MathUtils.clamp(ik.hipDisp.y + dz * 0.55, -0.34 * scale, 0.34 * scale);
+      const targetX = THREE.MathUtils.clamp(ik.hipDisp.x + dx * 0.55, -0.28 * scale, 0.28 * scale);
+      const targetZ = THREE.MathUtils.clamp(ik.hipDisp.y + dz * 0.55, -0.28 * scale, 0.28 * scale);
       const k = 1 - Math.exp(-14 * dt);
       const prevX = ik.hipDisp.x;
       const prevZ = ik.hipDisp.y;
       ik.hipDisp.x = THREE.MathUtils.lerp(ik.hipDisp.x, targetX, k);
       ik.hipDisp.y = THREE.MathUtils.lerp(ik.hipDisp.y, targetZ, k);
-      if (dt > 0.001) {
-        ik.hipVel.set((ik.hipDisp.x - prevX) / dt, (ik.hipDisp.y - prevZ) / dt);
-      }
+      if (dt > 0.001) ik.hipVel.set((ik.hipDisp.x - prevX) / dt, (ik.hipDisp.y - prevZ) / dt);
     } else if (handle.part === 'head' && m.head) {
       m.head.getWorldPosition(_pt);
-      const pushX = (worldPoint.x - _pt.x) * 0.35;
-      const pushZ = (worldPoint.z - _pt.z) * 0.35;
-      ik.hipVel.x += pushX * 18 * dt;
-      ik.hipVel.y += pushZ * 18 * dt;
-    } else if ((handle.part === 'leftHand' || handle.part === 'rightHand') && m.leftUpperArm && m.leftForeArm && m.leftHand) {
+      ik.hipVel.x += (worldPoint.x - _pt.x) * 6.0 * dt;
+      ik.hipVel.y += (worldPoint.z - _pt.z) * 6.0 * dt;
+    } else if (handle.part === 'leftHand' || handle.part === 'rightHand') {
+      // Pulling arm past reach leans upper torso slightly WITHOUT sliding root/feet on floor!
       const upper = handle.part === 'leftHand' ? m.leftUpperArm : m.rightUpperArm;
       const fore = handle.part === 'leftHand' ? m.leftForeArm : m.rightForeArm;
       const hand = handle.part === 'leftHand' ? m.leftHand : m.rightHand;
@@ -751,15 +956,15 @@ export function createIKManager(ctx) {
         hand.getWorldPosition(_vC);
         const reach = _vA.distanceTo(_vB) + _vB.distanceTo(_vC);
         const pullDist = _vA.distanceTo(worldPoint);
-        // If user pulls hand past arm length, pull hips/torso slightly into balance reaction!
         if (pullDist > reach * 1.02) {
-          const over = Math.min(0.45 * scale, pullDist - reach);
+          const over = Math.min(0.45, (pullDist - reach) / Math.max(0.2, scale));
           _vD.subVectors(worldPoint, _vA).setY(0);
           if (_vD.lengthSq() > 1e-5) {
-            _vD.normalize().multiplyScalar(over * 0.45);
-            ik.hipDisp.x = THREE.MathUtils.lerp(ik.hipDisp.x, _vD.x, 1 - Math.exp(-8 * dt));
-            ik.hipDisp.y = THREE.MathUtils.lerp(ik.hipDisp.y, _vD.z, 1 - Math.exp(-8 * dt));
+            _vD.normalize().multiplyScalar(over * 0.55);
+            ik.torsoPullLean.lerp(_vE.set(_vD.x, _vD.z), 1 - Math.exp(-10 * dt));
           }
+        } else {
+          ik.torsoPullLean.lerp(_vE.set(0, 0), 1 - Math.exp(-8 * dt));
         }
       }
     }
@@ -770,7 +975,7 @@ export function createIKManager(ctx) {
     handle.grabbed = false;
   }
 
-  // Optional Desktop Shift+Click IK Handle interaction (non-intrusive with OrbitControls)
+  // Optional Desktop Shift+Click IK Handle interaction
   const deskRay = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   let deskGrabHandle = null;
@@ -782,12 +987,11 @@ export function createIKManager(ctx) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-    const cam = ctx.camera;
-    deskRay.setFromCamera(pointer, cam);
+    deskRay.setFromCamera(pointer, camera);
     const hit = findGrabHandle(deskRay.ray, null);
     if (hit) {
       deskGrabHandle = hit.handle;
-      const camDir = cam.getWorldDirection(_vE);
+      const camDir = camera.getWorldDirection(_vE);
       deskPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hit.point);
       beginGrab(deskGrabHandle, hit.point);
     }
@@ -798,7 +1002,7 @@ export function createIKManager(ctx) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-    deskRay.setFromCamera(pointer, ctx.camera);
+    deskRay.setFromCamera(pointer, camera);
     if (deskRay.ray.intersectPlane(deskPlane, deskHit)) {
       moveGrab(deskGrabHandle, deskHit, 0.016);
     }
@@ -830,6 +1034,8 @@ export function createIKManager(ctx) {
     beginGrab,
     moveGrab,
     endGrab,
+    getCharacterBodyCapsules,
+    collideVRHandWithCharacter,
     update
   };
 }

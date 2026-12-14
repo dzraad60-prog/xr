@@ -1,3 +1,5 @@
+
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -146,7 +148,7 @@
       position: fixed;
       top: 58px;
       left: 10px;
-      width: 286px;
+      width: 292px;
       max-height: calc(100vh - 110px);
       display: flex;
       flex-direction: column;
@@ -210,6 +212,9 @@
       background: rgba(255, 255, 255, 0.09);
       color: var(--muted);
     }
+    .obj-tag.cls-object { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    .obj-tag.cls-character { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+    .obj-tag.cls-scene { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
     .icon-btn {
       padding: 2px 6px;
       font-size: 11px;
@@ -223,6 +228,15 @@
       padding-top: 8px;
       border-top: 1px solid var(--border);
     }
+    .class-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .class-row select { flex: 1; font-size: 11px; padding: 4px 6px; }
     .mode-row {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -316,7 +330,7 @@
       border-radius: 16px;
       background: rgba(10, 13, 19, 0.92);
       border: 1.5px dashed rgba(255, 255, 255, 0.2);
-      max-width: 460px;
+      max-width: 470px;
       transition: border-color 0.15s, transform 0.15s, opacity 0.15s;
     }
     #dropzone.dragging {
@@ -412,6 +426,7 @@
   <input id="viggleAnimInput" type="file" accept=".glb,.gltf" hidden />
   <input id="mixamoAnimInput" type="file" accept=".fbx,.glb,.gltf" hidden />
   <input id="animAudioInput" type="file" accept=".mp3,.wav,.ogg,.m4a,audio/*" hidden />
+  <input id="vrArmsInput" type="file" accept=".glb,.gltf" hidden />
 
   <div id="hud">
     <div class="bar">
@@ -426,23 +441,25 @@
       <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
       <select id="vrPreset" title="VR Resolution & Stability Profile">
-        <option value="maxfps">VR: Max FPS (0.85x / 120K)</option>
-        <option value="smooth" selected>VR: Smooth & Sharp (1.00x)</option>
-        <option value="ultrasharp">VR: Ultra Sharp (1.20x)</option>
-        <option value="nograin">VR: Zero-Grain Full (1.00x)</option>
+        <option value="maxfps">VR: Balanced (1.00x / 160K)</option>
+        <option value="smooth" selected>VR: High Crisp (1.15x / 260K)</option>
+        <option value="ultrasharp">VR: Ultra HD (1.30x / 340K)</option>
+        <option value="nograin">VR: Zero-Grain Full (1.15x)</option>
       </select>
+      <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
       <button id="autoPerfBtn" class="active" title="Automatically adapt LOD & sort interval on large scenes">Auto-Perf: ON</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
       <button id="frameBtn" title="Frame scene [F]">Frame</button>
       <button id="clearBtn">Clear</button>
       <label class="slider-wrap" title="Brightness (Splats & GLB)">
-        Exp <input id="expSlider" type="range" min="0.20" max="1.40" step="0.05" value="0.78" />
-        <span id="expVal">0.78</span>
+        Exp <input id="expSlider" type="range" min="0.20" max="1.40" step="0.05" value="0.80" />
+        <span id="expVal">0.80</span>
       </label>
       <select id="dprSelect" title="Desktop Resolution Scale">
         <option value="1">1.0x</option>
-        <option value="1.5" selected>1.5x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2" selected>2.0x (HD)</option>
         <option value="native">Native</option>
       </select>
     </div>
@@ -470,9 +487,18 @@
         </div>
       </div>
 
+      <div class="class-row">
+        <span>Class</span>
+        <select id="classSelect" title="How VR hands & physics treat this model">
+          <option value="character">Character (IK + Anim + Balance)</option>
+          <option value="object">Object (Rigid-Body Hand Grab)</option>
+          <option value="scene">Scene (Static, No Hand Touch)</option>
+        </select>
+      </div>
+
       <div class="mode-row">
         <button id="editModeBtn" title="Enable Edit Mode (required in VR to move/resize/rotate)">Edit: OFF</button>
-        <button id="ikModeBtn" title="Enable IK Mode (grab hands, elbows, head, hips)">IK: OFF</button>
+        <button id="ikModeBtn" title="Enable IK Mode (grab hands, elbows, knees, feet, head, hips)">IK: OFF</button>
         <button id="lookAtBtn" class="active-green" title="Character smoothly looks at you">LookAt: ON</button>
       </div>
 
@@ -489,7 +515,7 @@
         <label class="field">Pos Z <input id="posZ" type="number" step="0.1" /></label>
         <label class="field">Rot Y° <input id="rotY" type="number" step="5" /></label>
         <label class="field">Rot X° <input id="rotX" type="number" step="5" /></label>
-        <label class="field">Scale <input id="scaleU" type="number" step="0.05" min="0.001" /></label>
+        <label class="field">Scale <input id="scaleU" type="number" step="0.05" min="0.0001" /></label>
       </div>
 
       <div id="animBox" class="anim-box" style="display:none;">
@@ -507,9 +533,9 @@
         </div>
 
         <div class="anim-row">
-          <button id="bindAudioBtn" style="flex:1;" title="Bind an MP3/WAV/OGG to play & lip-sync with the current animation (or standalone)">+ Bind Audio (MP3)</button>
-          <button id="playAudioBtn" class="icon-btn" style="display:none;" title="Play / Pause talking audio">🔊</button>
-          <button id="clearAudioBtn" class="icon-btn danger" style="display:none;" title="Remove paired audio">✕</button>
+          <button id="bindAudioBtn" style="flex:1;" title="Bind an MP3/WAV/OGG to play & sync with the current animation">+ Bind Audio (MP3)</button>
+          <button id="playAudioBtn" class="icon-btn" style="display:none;" title="Play / Pause audio">🔊</button>
+          <button id="clearAudioBtn" class="icon-btn danger" style="display:none;" title="Remove audio">✕</button>
         </div>
         <div id="audioMetaRow" class="audio-meta" style="display:none;">
           <span id="audioNameEl" class="audio-name">No audio</span>
@@ -528,13 +554,13 @@
       <div class="formats">
         <span>.spz</span><span>.ply</span><span>.glb</span><span>.vsplat</span><span>.fbx</span><span>.splat</span><span>.mp3</span>
       </div>
-      <p>No scale/height caps, Edit & IK body rigging, paired MP3 lip-sync, & large-scene auto-LOD.</p>
+      <p>Classify Objects/Characters/Scenes, full IK (hands/elbows/knees/feet), hand physics, & timeline-synced MP3 lip-sync.</p>
       <button id="dropOpenBtn" class="primary">Choose File(s)</button>
     </div>
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; Gizmo: G/T/Y/Esc &nbsp;|&nbsp; VR: Edit Mode (1-Trig Move, 2-Trig Scale+Rot), IK Mode (Grab Limbs) &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), 1-Ctrl Ready, 2-Pinch Walk/Resize &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
   </div>
 
@@ -554,18 +580,21 @@
     import { VSplatLoader, SplatClipLoader } from '@viggle/splat-engine-three';
     import { createVRToolbar } from './toolbar.js';
     import { createIKManager } from './ik.js';
+    import { createHandsSystem } from './hands.js';
 
     const canvas = document.getElementById('canvas');
     const fileInput = document.getElementById('fileInput');
     const viggleAnimInput = document.getElementById('viggleAnimInput');
     const mixamoAnimInput = document.getElementById('mixamoAnimInput');
     const animAudioInput = document.getElementById('animAudioInput');
+    const vrArmsInput = document.getElementById('vrArmsInput');
     const dropzone = document.getElementById('dropzone');
     const hud = document.getElementById('hud');
     const scenePanel = document.getElementById('scenePanel');
     const objListEl = document.getElementById('objList');
     const inspectorEl = document.getElementById('inspector');
     const selTitleEl = document.getElementById('selTitle');
+    const classSelect = document.getElementById('classSelect');
     const animBoxEl = document.getElementById('animBox');
     const animTitleEl = document.getElementById('animTitle');
     const loadAnimBtn = document.getElementById('loadAnimBtn');
@@ -597,6 +626,7 @@
     const vrBtn = document.getElementById('vrBtn');
     const arBtn = document.getElementById('arBtn');
     const vrPreset = document.getElementById('vrPreset');
+    const vrArmsBtn = document.getElementById('vrArmsBtn');
     const collisionBtn = document.getElementById('collisionBtn');
     const autoPerfBtn = document.getElementById('autoPerfBtn');
     const flipBtn = document.getElementById('flipBtn');
@@ -628,7 +658,7 @@
       toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
     }
 
-    // 1. WebGLRenderer tuned for smooth VR & Splat throughput
+    // 1. WebGLRenderer tuned for high clarity + smooth VR frame pacing
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -649,16 +679,16 @@
       const baseDpr = val === 'native'
         ? window.devicePixelRatio
         : Math.min(window.devicePixelRatio, parseFloat(val));
-      renderer.setPixelRatio(Math.max(0.65, baseDpr * dynamicDprScale));
+      renderer.setPixelRatio(Math.max(0.75, baseDpr * dynamicDprScale));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
     }
     applyDPR();
 
-    // 2. Scene, XR Rig, Balanced Lighting
+    // 2. Scene, XR Rig, Lighting
     const scene = new THREE.Scene();
     const bgColor = new THREE.Color(0x040507);
     scene.background = bgColor;
-    scene.environmentIntensity = 0.24;
+    scene.environmentIntensity = 0.26;
 
     const xrRig = new THREE.Group();
     scene.add(xrRig);
@@ -682,38 +712,38 @@
       controls.enabled = !e.value;
     });
     transformControls.addEventListener('objectChange', () => {
-      if (selectedItem && selectedItem.isCharacter) {
+      if (selectedItem && selectedItem.classification === 'character') {
         clampAndMoveItem(selectedItem, selectedItem.object.position, false);
       }
       syncInspectorInputs();
     });
 
-    const hemiLight = new THREE.HemisphereLight(0xa5b4fc, 0x0f172a, 0.26);
+    const hemiLight = new THREE.HemisphereLight(0xa5b4fc, 0x0f172a, 0.28);
     scene.add(hemiLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.62);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.68);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.22);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.24);
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer (tuned for sharp + stable visuals)
+    // 3. SparkRenderer (High visual sharpness + smooth sort pacing)
     const spark = new SparkRenderer({
       renderer,
       preUpdate: false,
       sortRadial: true,
-      maxStdDev: Math.sqrt(4.8),
-      maxPixelRadius: 128,
-      minAlpha: 2.5 / 255,
-      clipXY: 1.15,
-      lodRenderScale: 1.15,
-      coneFov0: 95,
-      coneFov: 155,
-      coneFoveate: 0.78,
-      behindFoveate: 0.35,
+      maxStdDev: Math.sqrt(5.0),
+      maxPixelRadius: 140,
+      minAlpha: 2.0 / 255,
+      clipXY: 1.18,
+      lodRenderScale: 1.05,
+      coneFov0: 100,
+      coneFov: 160,
+      coneFoveate: 0.82,
+      behindFoveate: 0.40,
       focalAdjustment: 1.0,
       preBlurAmount: 0.0,
-      blurAmount: 0.28
+      blurAmount: 0.22
     });
     scene.add(spark);
 
@@ -722,23 +752,23 @@
 
     const VR_PRESETS = {
       maxfps: {
-        scale: 0.85, lodSplatCount: 120_000, lodRenderScale: 1.55,
-        maxStdDev: Math.sqrt(4.2), maxPixelRadius: 72, minAlpha: 4.5 / 255, maxSh: 0,
-        coneFov0: 82, coneFov: 140, coneFoveate: 0.58, behindFoveate: 0.25, minSortIntervalMs: 24
+        scale: 1.00, lodSplatCount: 160_000, lodRenderScale: 1.35,
+        maxStdDev: Math.sqrt(4.5), maxPixelRadius: 82, minAlpha: 3.5 / 255, maxSh: 0,
+        coneFov0: 88, coneFov: 148, coneFoveate: 0.68, behindFoveate: 0.30, minSortIntervalMs: 20
       },
       smooth: {
-        scale: 1.00, lodSplatCount: 220_000, lodRenderScale: 1.25,
-        maxStdDev: Math.sqrt(4.6), maxPixelRadius: 88, minAlpha: 3 / 255, maxSh: 1,
-        coneFov0: 100, coneFov: 160, coneFoveate: 0.80, behindFoveate: 0.40, minSortIntervalMs: 16
+        scale: 1.15, lodSplatCount: 260_000, lodRenderScale: 1.10,
+        maxStdDev: Math.sqrt(4.9), maxPixelRadius: 96, minAlpha: 2.2 / 255, maxSh: 1,
+        coneFov0: 105, coneFov: 165, coneFoveate: 0.85, behindFoveate: 0.45, minSortIntervalMs: 14
       },
       ultrasharp: {
-        scale: 1.20, lodSplatCount: 280_000, lodRenderScale: 1.10,
-        maxStdDev: Math.sqrt(4.8), maxPixelRadius: 96, minAlpha: 2 / 255, maxSh: 1,
-        coneFov0: 105, coneFov: 165, coneFoveate: 0.85, behindFoveate: 0.45, minSortIntervalMs: 16
+        scale: 1.30, lodSplatCount: 340_000, lodRenderScale: 1.00,
+        maxStdDev: Math.sqrt(5.1), maxPixelRadius: 108, minAlpha: 2.0 / 255, maxSh: 1,
+        coneFov0: 112, coneFov: 170, coneFoveate: 0.88, behindFoveate: 0.50, minSortIntervalMs: 14
       },
       nograin: {
-        scale: 1.00, lodSplatCount: 480_000, lodRenderScale: 1.00,
-        maxStdDev: Math.sqrt(5.0), maxPixelRadius: 96, minAlpha: 2 / 255, maxSh: 1,
+        scale: 1.15, lodSplatCount: 520_000, lodRenderScale: 1.00,
+        maxStdDev: Math.sqrt(5.2), maxPixelRadius: 108, minAlpha: 1.8 / 255, maxSh: 1,
         coneFov0: 180, coneFov: 180, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 0
       }
     };
@@ -764,8 +794,8 @@
       spark.maxStdDev = p.maxStdDev;
       spark.maxPixelRadius = p.maxPixelRadius;
       spark.minAlpha = p.minAlpha;
-      spark.clipXY = 1.15;
-      spark.blurAmount = 0.28;
+      spark.clipXY = 1.18;
+      spark.blurAmount = 0.22;
       spark.coneFov0 = p.coneFov0;
       spark.coneFov = p.coneFov;
       spark.coneFoveate = p.coneFoveate;
@@ -777,19 +807,18 @@
     function applyDesktopSettings() {
       spark.preUpdate = false;
       const totalSplats = getTotalSplatCount();
-      // Large splat safety cap on desktop when Auto-Perf is ON
-      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 1_600_000) ? 1_400_000 : undefined;
-      spark.lodRenderScale = 1.15;
-      spark.maxStdDev = Math.sqrt(4.8);
-      spark.maxPixelRadius = 128;
-      spark.minAlpha = 2.5 / 255;
-      spark.clipXY = 1.15;
-      spark.blurAmount = 0.28;
-      spark.coneFov0 = 95;
-      spark.coneFov = 155;
-      spark.coneFoveate = 0.78;
-      spark.behindFoveate = 0.35;
-      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 1_600_000) ? 12 : 0;
+      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 1_800_000) ? 1_500_000 : undefined;
+      spark.lodRenderScale = 1.05;
+      spark.maxStdDev = Math.sqrt(5.0);
+      spark.maxPixelRadius = 140;
+      spark.minAlpha = 2.0 / 255;
+      spark.clipXY = 1.18;
+      spark.blurAmount = 0.22;
+      spark.coneFov0 = 100;
+      spark.coneFov = 160;
+      spark.coneFoveate = 0.82;
+      spark.behindFoveate = 0.40;
+      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 1_800_000) ? 10 : 0;
       setSplatsMaxSh(null);
     }
 
@@ -799,7 +828,7 @@
 
     renderer.xr.addEventListener('sessionstart', () => {
       const session = renderer.xr.getSession();
-      try { renderer.xr.setFoveation(1.0); } catch {}
+      try { renderer.xr.setFoveation(0.85); } catch {}
       gizmoHelper.visible = false;
       applyVRSettings();
 
@@ -812,6 +841,7 @@
         renderer.setClearAlpha(0);
       }
       vrToolbar.onSessionStart();
+      handsSystem.onSessionStart();
     });
 
     renderer.xr.addEventListener('sessionend', () => {
@@ -824,6 +854,7 @@
       applyDesktopSettings();
       applyDPR();
       vrToolbar.onSessionEnd();
+      handsSystem.onSessionEnd();
     });
 
     if (navigator.xr) {
@@ -863,10 +894,10 @@
     function applyExposure() {
       const exp = parseFloat(expSlider.value);
       expVal.textContent = exp.toFixed(2);
-      hemiLight.intensity = 0.30 * exp;
-      dirLight.intensity = 0.72 * exp;
-      rimLight.intensity = 0.24 * exp;
-      scene.environmentIntensity = 0.28 * exp;
+      hemiLight.intensity = 0.32 * exp;
+      dirLight.intensity = 0.78 * exp;
+      rimLight.intensity = 0.26 * exp;
+      scene.environmentIntensity = 0.30 * exp;
       contentRoot.traverse((node) => {
         if (node instanceof SplatMesh && node.recolor) {
           node.recolor.setScalar(exp);
@@ -877,11 +908,11 @@
     expSlider.oninput = applyExposure;
 
     // ------------------------------------------------------------------
-    // Auto-Performance Throttler for Huge Splats & GLB Scenes
+    // Auto-Performance Throttler
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
     let avgFrameMs = 16.6;
-    let perfTier = 0; // 0 = full, 1 = balanced, 2 = turbo
+    let perfTier = 0;
 
     autoPerfBtn.onclick = () => {
       autoPerfEnabled = !autoPerfEnabled;
@@ -926,13 +957,13 @@
         if (tier === 0) {
           applyVRSettings();
         } else if (tier === 1) {
-          spark.lodSplatCount = Math.min(p.lodSplatCount, 160_000);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 22);
-          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 78);
+          spark.lodSplatCount = Math.min(p.lodSplatCount, 185_000);
+          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 20);
+          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 84);
         } else {
-          spark.lodSplatCount = Math.min(p.lodSplatCount, 110_000);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 32);
-          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 64);
+          spark.lodSplatCount = Math.min(p.lodSplatCount, 130_000);
+          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 28);
+          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 70);
           setSplatsMaxSh(0);
         }
       } else {
@@ -942,31 +973,25 @@
           applyDPR();
         } else if (tier === 1) {
           dynamicDprScale = 0.85;
-          spark.lodSplatCount = 1_100_000;
-          spark.minSortIntervalMs = 14;
+          spark.lodSplatCount = 1_200_000;
+          spark.minSortIntervalMs = 12;
           applyDPR();
         } else {
           dynamicDprScale = 0.72;
-          spark.lodSplatCount = 700_000;
-          spark.minSortIntervalMs = 24;
+          spark.lodSplatCount = 800_000;
+          spark.minSortIntervalMs = 20;
           spark.maxPixelRadius = 96;
           applyDPR();
         }
       }
     }
 
-    // Optimize large static GLBs / environments
-    function optimizeSceneObject(root, isCharacter) {
+    function optimizeSceneObject(root) {
       root.traverse((node) => {
         if (node.isMesh) {
           node.castShadow = false;
           node.receiveShadow = false;
           node.frustumCulled = true;
-          if (!isCharacter && !node.isSkinnedMesh) {
-            node.updateMatrix();
-            // Static environment sub-meshes stay fast during render traversal
-            if (node !== root) node.matrixAutoUpdate = true;
-          }
           if (node.geometry && !node.geometry.boundingSphere) {
             node.geometry.computeBoundingSphere();
           }
@@ -975,28 +1000,24 @@
     }
 
     // ------------------------------------------------------------------
-    // Edit Mode, IK Mode, Look-At State
+    // Edit Mode
     // ------------------------------------------------------------------
     let editMode = false;
-
     function getEditMode() { return editMode; }
     function setEditMode(v) {
       editMode = !!v;
       editModeBtn.textContent = `Edit: ${editMode ? 'ON' : 'OFF'}`;
       editModeBtn.classList.toggle('active-amber', editMode);
-      // On desktop, enable translate gizmo automatically when Edit turns ON if none active
       if (!renderer.xr.isPresenting) {
         if (editMode && gizmoMode === 'off' && selectedItem) setGizmoMode('translate');
         if (!editMode && gizmoMode !== 'off') setGizmoMode('off');
       }
       vrToolbar?.markDirty();
     }
-
     editModeBtn.onclick = () => setEditMode(!editMode);
 
     // ------------------------------------------------------------------
     // Scene Bounds + Splat Spatial Collision Grid (64x64)
-    // NO height or scale limits!
     // ------------------------------------------------------------------
     const GRID_N = 64;
     let collisionsEnabled = true;
@@ -1071,7 +1092,6 @@
       return outBox.copy(computeRawBounds(item.object, false));
     }
 
-    // Center X/Z and place floor at Y=0 without imposing any scale or height cap
     function normalizeAndPivot(rawObj) {
       const wrapper = new THREE.Group();
       wrapper.add(rawObj);
@@ -1088,7 +1108,7 @@
     }
 
     function rebuildSceneCollision() {
-      const envItems = sceneItems.filter((it) => !it.isCharacter);
+      const envItems = sceneItems.filter((it) => it.classification === 'scene');
       if (envItems.length === 0) {
         sceneBounds.set(new THREE.Vector3(-12, 0, -12), new THREE.Vector3(12, 12, 12));
         collisionGrid.active = false;
@@ -1194,13 +1214,17 @@
       return { gx, gz, idx: gz * GRID_N + gx };
     }
 
-    // Moves item freely without height/scale limits; only prevents falling below floor or walking into walls when Collisions ON
+    function getFloorYAt(x, z) {
+      if (collisionGrid.active) return collisionGrid.floorY[cellAt(x, z).idx];
+      return 0;
+    }
+
     function clampAndMoveItem(item, desiredPos, snapFloor = true) {
       let nx = desiredPos.x;
       let ny = desiredPos.y;
       let nz = desiredPos.z;
 
-      if (collisionsEnabled && collisionGrid.active) {
+      if (collisionsEnabled && collisionGrid.active && item.classification !== 'scene') {
         const minX = sceneBounds.min.x + 0.25;
         const maxX = Math.max(minX, sceneBounds.max.x - 0.25);
         const minZ = sceneBounds.min.z + 0.25;
@@ -1214,23 +1238,16 @@
         if (collisionGrid.blocked[cTarget.idx]) {
           const cxOnly = cellAt(nx, THREE.MathUtils.clamp(cur.z, minZ, maxZ));
           const czOnly = cellAt(THREE.MathUtils.clamp(cur.x, minX, maxX), nz);
-          if (!collisionGrid.blocked[cxOnly.idx]) {
-            nz = THREE.MathUtils.clamp(cur.z, minZ, maxZ);
-          } else if (!collisionGrid.blocked[czOnly.idx]) {
-            nx = THREE.MathUtils.clamp(cur.x, minX, maxX);
-          } else {
+          if (!collisionGrid.blocked[cxOnly.idx]) nz = THREE.MathUtils.clamp(cur.z, minZ, maxZ);
+          else if (!collisionGrid.blocked[czOnly.idx]) nx = THREE.MathUtils.clamp(cur.x, minX, maxX);
+          else {
             nx = THREE.MathUtils.clamp(cur.x, minX, maxX);
             nz = THREE.MathUtils.clamp(cur.z, minZ, maxZ);
           }
         }
-        const finalCell = cellAt(nx, nz);
-        const floorY = collisionGrid.floorY[finalCell.idx];
-        // No upper height limit — only prevent sinking beneath the floor
-        if (snapFloor && Math.abs(ny - floorY) < 0.30) {
-          ny = floorY;
-        } else {
-          ny = Math.max(floorY, ny);
-        }
+        const floorY = getFloorYAt(nx, nz);
+        if (snapFloor && Math.abs(ny - floorY) < 0.28) ny = floorY;
+        else ny = Math.max(floorY, ny);
       }
 
       item.object.position.set(nx, ny, nz);
@@ -1251,8 +1268,7 @@
         const x = baseX + ox;
         const z = baseZ + oz;
         if (!collisionGrid.active || !collisionGrid.blocked[cellAt(x, z).idx]) {
-          const y = collisionGrid.active ? collisionGrid.floorY[cellAt(x, z).idx] : 0;
-          return new THREE.Vector3(x, y, z);
+          return new THREE.Vector3(x, getFloorYAt(x, z), z);
         }
       }
       return new THREE.Vector3(baseX, 0, baseZ);
@@ -1260,7 +1276,7 @@
 
     function reClampAllCharacters() {
       for (const item of sceneItems) {
-        if (item.isCharacter) {
+        if (item.classification === 'character') {
           clampAndMoveItem(item, item.object.position, true);
         }
       }
@@ -1268,10 +1284,10 @@
     }
 
     // ------------------------------------------------------------------
-    // Web Audio + Real-Time Speech Envelope & Lip-Sync Analyzer
+    // Web Audio Buffer Player + Exact Animation-Timeline Audio Sync
+    // (Plays full audio cleanly — never loops first 5s — and seeks to anim time!)
     // ------------------------------------------------------------------
     let audioCtx = null;
-    const audioGraphMap = new WeakMap();
 
     function ensureAudioContext() {
       if (!audioCtx) {
@@ -1284,56 +1300,163 @@
       return audioCtx;
     }
 
-    function createAudioEntry(fileOrUrl, labelName) {
-      const url = fileOrUrl instanceof File ? URL.createObjectURL(fileOrUrl) : fileOrUrl;
-      const audioEl = new Audio();
-      audioEl.src = url;
-      audioEl.crossOrigin = 'anonymous';
-      audioEl.preload = 'auto';
-      audioEl.loop = true;
-
+    async function createAudioEntry(fileOrUrl, labelName) {
+      const ctx = ensureAudioContext();
       const entry = {
         name: labelName,
-        url,
-        isObjectUrl: fileOrUrl instanceof File,
-        audioEl,
+        buffer: null,
+        duration: 0,
+        sourceNode: null,
         analyser: null,
         freqData: null,
         timeData: null,
+        isPlaying: false,
+        userPaused: false,
+        muted: false,
+        playRate: 1.0,
+        startCtxTime: 0,
+        offsetAtStart: 0,
+        pausedOffset: 0,
         env: 0,
         lowFormant: 0,
         highFormant: 0
       };
 
-      const ctx = ensureAudioContext();
       if (ctx) {
         try {
-          const src = ctx.createMediaElementSource(audioEl);
+          const arrayBuf = fileOrUrl instanceof File
+            ? await fileOrUrl.arrayBuffer()
+            : await (await fetch(fileOrUrl)).arrayBuffer();
+          const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
+          entry.buffer = audioBuf;
+          entry.duration = Math.max(0.01, audioBuf.duration);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 512;
           analyser.smoothingTimeConstant = 0.45;
-          src.connect(analyser);
           analyser.connect(ctx.destination);
           entry.analyser = analyser;
           entry.freqData = new Uint8Array(analyser.frequencyBinCount);
           entry.timeData = new Uint8Array(analyser.fftSize);
-          audioGraphMap.set(audioEl, entry);
+          return entry;
         } catch (err) {
-          console.warn('Audio analyser setup warning:', err);
+          console.warn('decodeAudioData fallback to HTMLAudio:', err);
         }
       }
+
+      // Fallback HTMLAudioElement
+      const url = fileOrUrl instanceof File ? URL.createObjectURL(fileOrUrl) : fileOrUrl;
+      const el = new Audio();
+      el.src = url;
+      el.crossOrigin = 'anonymous';
+      el.loop = true;
+      entry.audioEl = el;
+      entry.url = url;
+      entry.isObjectUrl = fileOrUrl instanceof File;
       return entry;
+    }
+
+    function stopBufferSource(entry) {
+      if (entry?.sourceNode) {
+        try {
+          entry.sourceNode.onended = null;
+          entry.sourceNode.stop();
+          entry.sourceNode.disconnect();
+        } catch {}
+        entry.sourceNode = null;
+      }
+      entry.isPlaying = false;
+    }
+
+    function getAudioPlaybackTime(entry) {
+      if (!entry) return 0;
+      if (entry.audioEl) return entry.audioEl.currentTime || 0;
+      if (!entry.buffer || !audioCtx) return entry.pausedOffset || 0;
+      if (!entry.isPlaying) return entry.pausedOffset;
+      const elapsed = (audioCtx.currentTime - entry.startCtxTime) * entry.playRate;
+      const t = entry.offsetAtStart + elapsed;
+      return entry.duration > 0 ? ((t % entry.duration) + entry.duration) % entry.duration : 0;
+    }
+
+    function startAudioAtOffset(entry, offsetSec, rate = 1.0) {
+      if (!entry) return;
+      if (entry.audioEl) {
+        if (Number.isFinite(offsetSec) && entry.audioEl.duration > 0) {
+          entry.audioEl.currentTime = offsetSec % entry.audioEl.duration;
+        }
+        entry.audioEl.playbackRate = THREE.MathUtils.clamp(rate, 0.25, 4.0);
+        entry.audioEl.play().catch(() => {});
+        entry.isPlaying = true;
+        return;
+      }
+      if (!entry.buffer || !audioCtx) return;
+
+      ensureAudioContext();
+      stopBufferSource(entry);
+
+      const safeRate = THREE.MathUtils.clamp(rate, 0.1, 4.0);
+      const safeOffset = entry.duration > 0
+        ? ((offsetSec % entry.duration) + entry.duration) % entry.duration
+        : 0;
+
+      const src = audioCtx.createBufferSource();
+      src.buffer = entry.buffer;
+      src.loop = true;
+      src.loopStart = 0;
+      src.loopEnd = entry.buffer.duration;
+      src.playbackRate.value = safeRate;
+      src.connect(entry.analyser);
+      src.start(0, safeOffset);
+
+      entry.sourceNode = src;
+      entry.startCtxTime = audioCtx.currentTime;
+      entry.offsetAtStart = safeOffset;
+      entry.pausedOffset = safeOffset;
+      entry.playRate = safeRate;
+      entry.isPlaying = true;
+    }
+
+    function pauseAudioEntry(entry) {
+      if (!entry) return;
+      if (entry.audioEl) {
+        entry.pausedOffset = entry.audioEl.currentTime || 0;
+        entry.audioEl.pause();
+        entry.isPlaying = false;
+        return;
+      }
+      if (entry.isPlaying) {
+        entry.pausedOffset = getAudioPlaybackTime(entry);
+        stopBufferSource(entry);
+      }
     }
 
     function disposeAudioEntry(entry) {
       if (!entry) return;
-      try {
-        entry.audioEl.pause();
-        entry.audioEl.src = '';
-      } catch {}
-      if (entry.isObjectUrl && entry.url) {
-        try { URL.revokeObjectURL(entry.url); } catch {}
+      stopBufferSource(entry);
+      if (entry.analyser) {
+        try { entry.analyser.disconnect(); } catch {}
       }
+      if (entry.audioEl) {
+        try {
+          entry.audioEl.pause();
+          entry.audioEl.src = '';
+        } catch {}
+        if (entry.isObjectUrl && entry.url) {
+          try { URL.revokeObjectURL(entry.url); } catch {}
+        }
+      }
+    }
+
+    function getItemAnimationTime(item) {
+      if (!item) return 0;
+      const activeClip = item.clips[item.activeClipIdx];
+      if (!activeClip) return 0;
+      if (item.mixer) {
+        const action = item.mixer.existingAction(activeClip.clip);
+        if (action) return Math.max(0, action.time);
+      } else if (item.type === 'VSPLAT') {
+        if (typeof item.object.time === 'number') return Math.max(0, item.object.time);
+      }
+      return item.animClock || 0;
     }
 
     function getActiveAudioForItem(item) {
@@ -1347,46 +1470,61 @@
       if (!item) return;
       for (const c of item.clips) {
         if (c.audio && c.audio !== exceptAudio) {
-          c.audio.audioEl.pause();
-          c.audio.audioEl.currentTime = 0;
+          pauseAudioEntry(c.audio);
+          c.audio.pausedOffset = 0;
         }
       }
       if (item.standaloneAudio && item.standaloneAudio !== exceptAudio) {
-        item.standaloneAudio.audioEl.pause();
+        pauseAudioEntry(item.standaloneAudio);
       }
     }
 
-    function syncItemAudioPlayback(item) {
+    function syncItemAudioPlayback(item, forceResyncToAnim = false) {
       const activeAudio = getActiveAudioForItem(item);
       stopItemAudio(item, activeAudio);
       if (!activeAudio) return;
 
       const scale = getEffectiveTimeScale(item);
-      const el = activeAudio.audioEl;
-
-      if (!item.object.visible || scale === 0 || activeAudio.muted) {
-        if (!el.paused) el.pause();
+      if (!item.object.visible || scale === 0 || activeAudio.muted || activeAudio.userPaused) {
+        pauseAudioEntry(activeAudio);
         return;
       }
 
       if (scale > 0) {
-        el.playbackRate = THREE.MathUtils.clamp(scale, 0.25, 4.0);
-        if (el.paused && !activeAudio.userPaused) {
-          ensureAudioContext();
-          el.play().catch(() => {});
+        const hasClip = item.clips.length > 0 && item.activeClipIdx >= 0 && item.clips[item.activeClipIdx]?.audio === activeAudio;
+        const animTime = hasClip ? getItemAnimationTime(item) : activeAudio.pausedOffset;
+        const dur = activeAudio.duration || activeAudio.audioEl?.duration || 0;
+        const targetOffset = (hasClip && dur > 0) ? (animTime % dur) : activeAudio.pausedOffset;
+
+        if (!activeAudio.isPlaying || forceResyncToAnim) {
+          startAudioAtOffset(activeAudio, targetOffset, scale);
+        } else {
+          // Keep playbackRate synced
+          if (Math.abs(activeAudio.playRate - scale) > 0.01) {
+            const cur = getAudioPlaybackTime(activeAudio);
+            startAudioAtOffset(activeAudio, cur, scale);
+          } else if (hasClip && dur > 0) {
+            // Only re-seek if audio drifted > 0.22s from animation (e.g. loop wrap or scrub)
+            const curA = getAudioPlaybackTime(activeAudio);
+            const diff = Math.abs(curA - targetOffset);
+            const wrappedDiff = Math.min(diff, dur - diff);
+            if (wrappedDiff > 0.22) {
+              startAudioAtOffset(activeAudio, targetOffset, scale);
+            }
+          }
         }
       } else {
-        // Reverse playback isn't natively supported on HTMLAudioElement: pause cleanly
-        if (!el.paused) el.pause();
+        pauseAudioEntry(activeAudio);
       }
     }
 
     function sampleSpeechFromAudio(audioEntry, dt) {
-      if (!audioEntry || audioEntry.audioEl.paused || !audioEntry.analyser) {
+      if (!audioEntry || !audioEntry.isPlaying || !audioEntry.analyser) {
         if (audioEntry) {
-          audioEntry.env = THREE.MathUtils.lerp(audioEntry.env, 0, Math.min(1, dt * 16));
-          audioEntry.lowFormant = THREE.MathUtils.lerp(audioEntry.lowFormant, 0, Math.min(1, dt * 16));
-          audioEntry.highFormant = THREE.MathUtils.lerp(audioEntry.highFormant, 0, Math.min(1, dt * 16));
+          const decay = Math.min(1, dt * 16);
+          audioEntry.env = THREE.MathUtils.lerp(audioEntry.env, 0, decay);
+          audioEntry.lowFormant = THREE.MathUtils.lerp(audioEntry.lowFormant, 0, decay);
+          audioEntry.highFormant = THREE.MathUtils.lerp(audioEntry.highFormant, 0, decay);
         }
         return { open: 0, wide: 0, pucker: 0, energy: 0 };
       }
@@ -1396,16 +1534,14 @@
       audioEntry.analyser.getByteTimeDomainData(td);
       audioEntry.analyser.getByteFrequencyData(fd);
 
-      // RMS volume envelope
       let sumSq = 0;
       for (let i = 0; i < td.length; i++) {
         const v = (td[i] - 128) / 128;
         sumSq += v * v;
       }
       const rms = Math.sqrt(sumSq / td.length);
-      const rawOpen = THREE.MathUtils.clamp((rms - 0.015) * 4.8, 0, 1);
+      const rawOpen = THREE.MathUtils.clamp((rms - 0.012) * 5.2, 0, 1);
 
-      // Vowel (300-1200 Hz) vs Fricative/Sibilant (1800-5000 Hz) ratio
       let lowSum = 0, highSum = 0;
       const len = fd.length;
       const lowStart = Math.floor(len * 0.03), lowEnd = Math.floor(len * 0.16);
@@ -1415,7 +1551,7 @@
       const lowAvg = lowSum / Math.max(1, (lowEnd - lowStart) * 255);
       const highAvg = highSum / Math.max(1, (highEnd - highStart) * 255);
 
-      const smoothFast = 1 - Math.exp(-22 * dt);
+      const smoothFast = 1 - Math.exp(-24 * dt);
       audioEntry.env = THREE.MathUtils.lerp(audioEntry.env, rawOpen, smoothFast);
       audioEntry.lowFormant = THREE.MathUtils.lerp(audioEntry.lowFormant, THREE.MathUtils.clamp(lowAvg * 2.2, 0, 1), smoothFast);
       audioEntry.highFormant = THREE.MathUtils.lerp(audioEntry.highFormant, THREE.MathUtils.clamp(highAvg * 2.6, 0, 1), smoothFast);
@@ -1429,30 +1565,37 @@
     }
 
     async function bindAudioFileToSelected(file) {
-      if (!selectedItem || !selectedItem.isCharacter) {
-        showToast('Select a character (VSPLAT or GLB) first.', true);
+      if (!selectedItem) {
+        showToast('Select a character or object first.', true);
         return;
       }
       ensureAudioContext();
-      const entry = createAudioEntry(file, file.name);
+      loadTimeEl.textContent = `Decoding ${file.name}...`;
+      const entry = await createAudioEntry(file, file.name);
       const activeClip = selectedItem.clips[selectedItem.activeClipIdx];
 
       if (activeClip) {
         if (activeClip.audio) disposeAudioEntry(activeClip.audio);
         activeClip.audio = entry;
         activeClip.audio.userPaused = false;
-        showToast(`Bound "${file.name}" to clip "${activeClip.name}"`);
+        const animT = getItemAnimationTime(selectedItem);
+        const startAt = entry.duration > 0 ? (animT % entry.duration) : 0;
+        entry.pausedOffset = startAt;
+        if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
+          startAudioAtOffset(entry, startAt, getEffectiveTimeScale(selectedItem));
+        }
+        showToast(`Synced "${file.name}" (${entry.duration.toFixed(1)}s) to "${activeClip.name}" @ ${startAt.toFixed(1)}s`);
       } else {
         if (selectedItem.standaloneAudio) disposeAudioEntry(selectedItem.standaloneAudio);
         selectedItem.standaloneAudio = entry;
         selectedItem.standaloneAudio.userPaused = false;
-        showToast(`Loaded talking audio "${file.name}" for ${selectedItem.name}`);
+        if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
+          startAudioAtOffset(entry, 0, getEffectiveTimeScale(selectedItem));
+        }
+        showToast(`Playing "${file.name}" (${entry.duration.toFixed(1)}s) on ${selectedItem.name}`);
       }
 
-      if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
-        entry.audioEl.currentTime = 0;
-        entry.audioEl.play().catch(() => {});
-      }
+      loadTimeEl.textContent = `Audio ready (${entry.duration.toFixed(1)}s)`;
       renderInspector();
       vrToolbar?.markDirty();
     }
@@ -1470,12 +1613,12 @@
       const a = getActiveAudioForItem(selectedItem);
       if (!a) return;
       ensureAudioContext();
-      if (a.audioEl.paused) {
-        a.userPaused = false;
-        a.audioEl.play().catch(() => {});
-      } else {
+      if (a.isPlaying) {
         a.userPaused = true;
-        a.audioEl.pause();
+        pauseAudioEntry(a);
+      } else {
+        a.userPaused = false;
+        syncItemAudioPlayback(selectedItem, true);
       }
       renderInspector();
       vrToolbar?.markDirty();
@@ -1511,7 +1654,7 @@
     let selectedItem = null;
 
     // ------------------------------------------------------------------
-    // Character IK + Look-At + Lip-Sync Manager (ik.js)
+    // IK + Hands Systems (ik.js + hands.js)
     // ------------------------------------------------------------------
     const viewerWorldPosTmp = new THREE.Vector3();
     const ikManager = createIKManager({
@@ -1520,6 +1663,7 @@
       camera,
       getItems: () => sceneItems,
       getSelected: () => selectedItem,
+      getFloorYAt,
       getViewerWorldPos: () => {
         if (renderer.xr.isPresenting) {
           return renderer.xr.getCamera().getWorldPosition(viewerWorldPosTmp);
@@ -1531,6 +1675,37 @@
         vrToolbar?.markDirty();
       }
     });
+
+    const handsSystem = createHandsSystem({
+      scene,
+      renderer,
+      xrRig,
+      ikManager,
+      getItems: () => sceneItems,
+      getSceneBounds: () => sceneBounds,
+      getFloorYAt,
+      clampAndMoveItem,
+      syncInspectorInputs,
+      getEditMode,
+      getContentRoot: () => contentRoot,
+      getSelected: () => selectedItem,
+      onToast: showToast,
+      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.()
+    });
+
+    vrArmsBtn.onclick = () => vrArmsInput.click();
+    vrArmsInput.onchange = async (e) => {
+      const f = e.target.files?.[0];
+      vrArmsInput.value = '';
+      if (!f) return;
+      try {
+        await handsSystem.loadRiggedArmsFromFile(f, getGLTFLoader());
+        showToast(`Loaded VR hands "${f.name}"`);
+      } catch (err) {
+        console.error(err);
+        showToast(`Failed VR hands: ${err.message}`, true);
+      }
+    };
 
     function syncModeButtonsUI() {
       const ikOn = ikManager.isIKMode();
@@ -1550,6 +1725,43 @@
     lookAtBtn.onclick = () => {
       ikManager.setLookAtEnabled(!ikManager.isLookAtEnabled());
       syncModeButtonsUI();
+    };
+
+    function setItemClassification(item, cls) {
+      if (!item || !['object', 'character', 'scene'].includes(cls)) return;
+      const prev = item.classification;
+      if (prev === cls) return;
+      item.classification = cls;
+      item.isCharacter = (cls === 'character');
+
+      if (cls === 'character') {
+        ikManager.attachCharacter(item);
+      } else {
+        ikManager.detachCharacter(item);
+      }
+
+      if (cls === 'object' && !item.physics) {
+        item.physics = {
+          vel: new THREE.Vector3(),
+          angVel: new THREE.Vector3(),
+          gravity: true,
+          enabled: true,
+          mass: 1.5
+        };
+      }
+
+      handsSystem.invalidateItemCollider(item);
+      if (prev === 'scene' || cls === 'scene') {
+        rebuildSceneCollision();
+        reClampAllCharacters();
+      }
+      renderScenePanel();
+      renderInspector();
+      vrToolbar?.markDirty();
+    }
+
+    classSelect.onchange = () => {
+      if (selectedItem) setItemClassification(selectedItem, classSelect.value);
     };
 
     async function ensureEnvironmentForMesh() {
@@ -1653,7 +1865,6 @@
       controls.update();
     }
 
-    // Time Scale Controls (Selected vs All Scene)
     function getEffectiveTimeScale(item) {
       if (!item.playing) return 0;
       return timeScope === 'all' ? globalTimeScale : item.timeScale;
@@ -1725,9 +1936,9 @@
         const v = parseFloat(el.value);
         if (!Number.isFinite(v)) return;
         fn(selectedItem.object, v);
-        if (selectedItem.isCharacter) {
+        if (selectedItem.classification === 'character') {
           clampAndMoveItem(selectedItem, selectedItem.object.position, false);
-        } else {
+        } else if (selectedItem.classification === 'scene') {
           rebuildSceneCollision();
         }
       });
@@ -1741,7 +1952,7 @@
 
     function snapItemToCenter(item) {
       if (!item) return;
-      if (item.isCharacter) {
+      if (item.classification === 'character' || item.classification === 'object') {
         const spot = findSpawnSpotNearCenter(0);
         item.object.position.copy(spot);
       } else {
@@ -1759,10 +1970,12 @@
       if (!entry) return;
       item.activeClipIdx = idx;
       item.playing = true;
+      item.animClock = 0;
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT') {
         item.object.play(entry.clip);
+        if (typeof item.object.time === 'number') item.object.time = 0;
       } else if (item.type === 'GLB') {
         if (!item.mixer) item.mixer = new THREE.AnimationMixer(item.object);
         item.mixer.stopAllAction();
@@ -1771,12 +1984,11 @@
         action.paused = false;
       }
 
-      // Sync paired MP3 audio if this animation clip has one
       if (entry.audio) {
         entry.audio.userPaused = false;
-        entry.audio.audioEl.currentTime = 0;
+        entry.audio.pausedOffset = 0;
       }
-      syncItemAudioPlayback(item);
+      syncItemAudioPlayback(item, true);
 
       renderInspector();
       vrToolbar?.markDirty();
@@ -1790,6 +2002,7 @@
       }
       inspectorEl.style.display = 'flex';
       selTitleEl.textContent = selectedItem.name;
+      classSelect.value = selectedItem.classification;
       syncInspectorInputs();
       syncModeButtonsUI();
 
@@ -1798,10 +2011,10 @@
         gizmoHelper.visible = !renderer.xr.isPresenting;
       }
 
-      if (selectedItem.type === 'VSPLAT' || selectedItem.type === 'GLB') {
+      if (selectedItem.type === 'VSPLAT' || selectedItem.type === 'GLB' || selectedItem.classification === 'character') {
         animBoxEl.style.display = 'flex';
         const isVSplat = selectedItem.type === 'VSPLAT';
-        animTitleEl.textContent = isVSplat ? 'Viggle Anim & Voice' : 'GLB Anim & Voice';
+        animTitleEl.textContent = isVSplat ? 'Viggle Anim & Voice' : 'Character Anim & Voice';
         loadAnimBtn.textContent = isVSplat ? '+ Viggle GLB Anim' : '+ Mixamo FBX Anim';
         loadAnimBtn.onclick = () => (isVSplat ? viggleAnimInput : mixamoAnimInput).click();
         syncSpeedUI();
@@ -1830,8 +2043,8 @@
           lipMeterWrap.style.display = 'block';
           playAudioBtn.style.display = 'inline-block';
           clearAudioBtn.style.display = 'inline-block';
-          playAudioBtn.textContent = activeAudio.audioEl.paused ? '▶' : '⏸';
-          audioNameEl.textContent = activeAudio.name;
+          playAudioBtn.textContent = activeAudio.isPlaying ? '⏸' : '▶';
+          audioNameEl.textContent = `${activeAudio.name}${activeAudio.duration ? ' (' + activeAudio.duration.toFixed(1) + 's)' : ''}`;
         } else {
           audioMetaRow.style.display = 'none';
           lipMeterWrap.style.display = 'none';
@@ -1839,8 +2052,7 @@
           clearAudioBtn.style.display = 'none';
         }
 
-        const rigInfo = selectedItem.ik?.rigSummary || '';
-        rigHintEl.textContent = rigInfo;
+        rigHintEl.textContent = selectedItem.ik?.rigSummary || '';
       } else {
         animBoxEl.style.display = 'none';
       }
@@ -1876,6 +2088,7 @@
       }
       if (item.standaloneAudio) disposeAudioEntry(item.standaloneAudio);
       ikManager.detachCharacter(item);
+      handsSystem.invalidateItemCollider(item);
 
       contentRoot.remove(item.object);
       if (typeof item.object.dispose === 'function') {
@@ -1884,7 +2097,7 @@
       disposeObject(item.object);
       sceneItems.splice(idx, 1);
 
-      if (!item.isCharacter) rebuildSceneCollision();
+      if (item.classification === 'scene') rebuildSceneCollision();
       if (!selectedItem && sceneItems.length > 0) selectedItem = sceneItems[sceneItems.length - 1];
 
       if (!renderer.xr.isPresenting) applyDesktopSettings();
@@ -1905,8 +2118,8 @@
         row.onclick = () => selectItem(item);
 
         const tag = document.createElement('span');
-        tag.className = 'obj-tag';
-        tag.textContent = item.type;
+        tag.className = `obj-tag cls-${item.classification}`;
+        tag.textContent = item.classification === 'character' ? 'CHAR' : (item.classification === 'object' ? 'OBJ' : 'SCENE');
 
         const name = document.createElement('span');
         name.className = 'obj-name';
@@ -1949,6 +2162,7 @@
         }
         if (item.standaloneAudio) disposeAudioEntry(item.standaloneAudio);
         ikManager.detachCharacter(item);
+        handsSystem.invalidateItemCollider(item);
         contentRoot.remove(item.object);
         if (typeof item.object.dispose === 'function') {
           try { item.object.dispose(); } catch {}
@@ -2021,9 +2235,7 @@
         }
       });
 
-      if (Object.keys(names).length === 0) {
-        throw new Error('No matching humanoid bones found between GLB and FBX.');
-      }
+      if (Object.keys(names).length === 0) throw new Error('No matching humanoid bones found between GLB and FBX.');
       if (!targetHipName) targetHipName = Object.keys(names)[0];
 
       const savedPos = targetRoot.position.clone();
@@ -2139,7 +2351,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + Floor Pivot (No Scale/Height Caps)
+    // Source Loading + Smart Classification Default
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2187,9 +2399,9 @@
       const ext = filename.split('.').pop().toLowerCase();
 
       if ((ext === 'mp3' || ext === 'wav' || ext === 'ogg' || ext === 'm4a') && source instanceof File) {
-        const targetChar = (selectedItem?.isCharacter ? selectedItem : null) ||
-          [...sceneItems].reverse().find((x) => x.isCharacter);
-        if (!targetChar) throw new Error('Load a character (VSPLAT or GLB) first, then drop the MP3 audio.');
+        const targetChar = (selectedItem?.classification === 'character' ? selectedItem : null) ||
+          [...sceneItems].reverse().find((x) => x.classification === 'character') || selectedItem;
+        if (!targetChar) throw new Error('Load a character first, then drop the MP3 audio.');
         selectItem(targetChar);
         await bindAudioFileToSelected(source);
         return;
@@ -2207,13 +2419,14 @@
       const t0 = performance.now();
       let rawObj = null;
       let itemType = 'SPLAT';
-      let isCharacter = false;
+      let classification = 'scene';
       let initialClips = [];
       let mixer = null;
 
       if (ext === 'spz' || ext === 'splat' || ext === 'ksplat' || ext === 'sog' || ext === 'rad') {
         rawObj = await loadSparkSplat(source, filename, true);
         itemType = 'SPLAT';
+        classification = 'scene';
       } else if (ext === 'ply') {
         const header = await sniffPlyHeader(source);
         const isSplatPly = header.includes('element chunk') ||
@@ -2222,6 +2435,7 @@
         if (isSplatPly) {
           rawObj = await loadSparkSplat(source, filename, true);
           itemType = 'SPLAT';
+          classification = 'scene';
         } else {
           await ensureEnvironmentForMesh();
           meshPlyLoader ||= new PLYLoader();
@@ -2236,6 +2450,9 @@
               rawObj = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.02, vertexColors: hasColors }));
             }
             itemType = 'PLY';
+            const b = computeRawBounds(rawObj, false);
+            const sz = b.getSize(new THREE.Vector3());
+            classification = Math.max(sz.x, sz.z) > 6.0 ? 'scene' : 'object';
           } finally {
             if (isFile) URL.revokeObjectURL(url);
           }
@@ -2247,10 +2464,15 @@
           const gltf = await getGLTFLoader().loadAsync(url);
           rawObj = gltf.scene;
           itemType = 'GLB';
-          // Detect whether GLB has a skeleton/character rig vs static scene
           let hasSkeleton = false;
           rawObj.traverse((o) => { if (o.isBone || o.isSkinnedMesh) hasSkeleton = true; });
-          isCharacter = hasSkeleton || (gltf.animations && gltf.animations.length > 0);
+          if (hasSkeleton || (gltf.animations && gltf.animations.length > 0)) {
+            classification = 'character';
+          } else {
+            const b = computeRawBounds(rawObj, false);
+            const sz = b.getSize(new THREE.Vector3());
+            classification = Math.max(sz.x, sz.z) > 6.5 ? 'scene' : 'object';
+          }
           if (gltf.animations && gltf.animations.length > 0) {
             mixer = new THREE.AnimationMixer(rawObj);
             initialClips = gltf.animations.map((c, idx) => ({ name: c.name || `Clip ${idx + 1}`, clip: c, audio: null }));
@@ -2261,13 +2483,13 @@
       } else if (ext === 'vsplat') {
         rawObj = await loadVSplat(source);
         itemType = 'VSPLAT';
-        isCharacter = true;
+        classification = 'character';
       } else {
         throw new Error(`Unsupported ".${ext}"`);
       }
 
       if (rawObj) {
-        optimizeSceneObject(rawObj, isCharacter);
+        optimizeSceneObject(rawObj);
         const finalObj = (itemType === 'VSPLAT') ? rawObj : normalizeAndPivot(rawObj);
 
         contentRoot.add(finalObj);
@@ -2276,26 +2498,35 @@
           id: nextId++,
           name: filename,
           type: itemType,
-          isCharacter,
+          classification,
+          isCharacter: classification === 'character',
           object: finalObj,
           mixer,
           clips: initialClips,
           activeClipIdx: initialClips.length ? 0 : -1,
           playing: true,
           timeScale: 1.0,
+          animClock: 0,
           standaloneAudio: null,
+          physics: classification === 'object'
+            ? { vel: new THREE.Vector3(), angVel: new THREE.Vector3(), gravity: true, enabled: true, mass: 1.5 }
+            : null,
           splats,
           tris,
           ik: null
         };
         sceneItems.push(item);
 
-        if (isCharacter) {
+        if (classification === 'character') {
           ikManager.attachCharacter(item);
-          const charCount = sceneItems.filter((x) => x.isCharacter).length - 1;
+          const charCount = sceneItems.filter((x) => x.classification === 'character').length - 1;
           const spot = findSpawnSpotNearCenter(charCount);
           finalObj.position.copy(spot);
           clampAndMoveItem(item, finalObj.position, true);
+        } else if (classification === 'object') {
+          const objCount = sceneItems.filter((x) => x.classification === 'object').length - 1;
+          const spot = findSpawnSpotNearCenter(objCount + 2);
+          finalObj.position.copy(spot);
         } else {
           rebuildSceneCollision();
           reClampAllCharacters();
@@ -2352,7 +2583,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Connect Floating WebXR Toolbar (toolbar.js)
+    // Connect Floating Fixed Mid-Air WebXR Toolbar (toolbar.js)
     // ------------------------------------------------------------------
     const vrToolbar = createVRToolbar({
       scene,
@@ -2360,6 +2591,7 @@
       camera,
       xrRig,
       ikManager,
+      handsSystem,
       getContentRoot: () => contentRoot,
       getItems: () => sceneItems,
       getSelected: () => selectedItem,
@@ -2369,6 +2601,12 @@
         const idx = Math.max(0, sceneItems.indexOf(selectedItem));
         const next = (idx + dir + sceneItems.length) % sceneItems.length;
         selectItem(sceneItems[next]);
+      },
+      cycleSelectedClass: () => {
+        if (!selectedItem) return;
+        const order = ['character', 'object', 'scene'];
+        const next = order[(order.indexOf(selectedItem.classification) + 1) % order.length];
+        setItemClassification(selectedItem, next);
       },
       cycleSelectedClip: (dir) => {
         if (!selectedItem || selectedItem.clips.length === 0) return;
@@ -2383,7 +2621,7 @@
         else showToast('Select a VSPLAT or GLB character first', true);
       },
       triggerAddAudioForSelected: () => {
-        if (!selectedItem || !selectedItem.isCharacter) {
+        if (!selectedItem) {
           showToast('Select a character first', true);
           return;
         }
@@ -2392,7 +2630,7 @@
       toggleSelectedAudio,
       getSelectedAudioInfo: () => {
         const a = getActiveAudioForItem(selectedItem);
-        return a ? { name: a.name, playing: !a.audioEl.paused } : null;
+        return a ? { name: a.name, playing: !!a.isPlaying } : null;
       },
       getEditMode,
       setEditMode,
@@ -2446,7 +2684,7 @@
     flipBtn.onclick = () => {
       const target = selectedItem ? selectedItem.object : contentRoot;
       target.rotation.x = Math.abs(target.rotation.x) < 0.01 ? Math.PI : 0;
-      if (!selectedItem || !selectedItem.isCharacter) {
+      if (!selectedItem || selectedItem.classification === 'scene') {
         rebuildSceneCollision();
         reClampAllCharacters();
       }
@@ -2518,6 +2756,7 @@
       updateAutoPerformance(rawDtMs);
 
       if (inXR) {
+        handsSystem.update(dt, xrFrame);
         vrToolbar.update(dt, xrFrame);
       } else {
         if (keys.size > 0) {
@@ -2542,21 +2781,20 @@
         controls.update();
       }
 
-      // 1) Advance animations + Audio speech analysis (Animation runs FIRST so it always has priority!)
+      // 1) Advance animations + Keep Audio strictly synced to animation timeline
       let selectedSpeechEnergy = 0;
       for (let i = 0; i < sceneItems.length; i++) {
         const item = sceneItems[i];
         if (!item.object.visible) continue;
         const scale = getEffectiveTimeScale(item);
 
-        // Keep paired audio synced & extract speech envelope
-        const activeAudio = getActiveAudioForItem(item);
-        const speech = sampleSpeechFromAudio(activeAudio, dt);
-        if (item === selectedItem) selectedSpeechEnergy = speech.energy;
-
-        if (item.ik) {
-          item.ik.speech = speech;
-          item.ik.animActive = (scale !== 0 && item.clips.length > 0);
+        if (item.clips.length > 0 && scale !== 0) {
+          item.animClock = (item.animClock || 0) + dt * scale;
+          const dur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
+          if (dur > 0) {
+            while (item.animClock < 0) item.animClock += dur;
+            while (item.animClock >= dur) item.animClock -= dur;
+          }
         }
 
         if (item.mixer) {
@@ -2575,17 +2813,27 @@
                 item.object.update(dt * scale);
               }
             } else {
-              // Note: calling update(0) even when frozen lets VSPLAT's 'update' listener re-skin IK / LookAt / LipSync
               item.object.update(scale > 0 ? dt * scale : 0);
             }
           } else {
-            // Rest-pose VSPLAT: update(0) so IK / LookAt / LipSync deforms character smoothly
             try { item.object.update(0); } catch {}
           }
         }
+
+        // Sync audio timeline & sample speech energy
+        syncItemAudioPlayback(item, false);
+        const activeAudio = getActiveAudioForItem(item);
+        const speech = sampleSpeechFromAudio(activeAudio, dt);
+        if (item === selectedItem) selectedSpeechEnergy = speech.energy;
+
+        if (item.ik) {
+          item.ik.speech = speech;
+          item.ik.animActive = (scale !== 0 && item.clips.length > 0);
+        }
       }
 
-      // 2) Update Character IK, Balance Reaction, Look-At & GLB Lip-Sync after base animation
+      // 2) Step Rigid-Body Objects (gravity/floor) + IK & Lip-Sync (runs after animation!)
+      handsSystem.stepObjectPhysics(dt);
       ikManager.update(dt);
 
       if (selectedItem && lipMeterWrap.style.display === 'block') {
@@ -2609,3 +2857,4 @@
   </script>
 </body>
 </html>
+

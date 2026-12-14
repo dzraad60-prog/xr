@@ -3,8 +3,8 @@ import * as THREE from 'three';
 /**
  * Character IK (Arms, Elbows, Knees, Feet, Head, Hips),
  * Balance Spring Physics, Viewer Look-At, Hand-Touch Deflection & Facial Lip-Sync
- * - Supports Viggle VSPLAT (86/119/441-joint MetaHuman Object3D/Bone rigs) & GLB
- * - Animation always runs FIRST so base animation stays prioritized
+ * - Supports Viggle VSPLAT (86/119/441-joint MetaHuman) & GLB (Mixamo/RPM/Standard)
+ * - Animation always runs FIRST; IK, Balance, Look-At & Lip-Sync blend cleanly on top
  */
 export function createIKManager(ctx) {
   const {
@@ -48,10 +48,10 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 1. Universal Bone / VSPLAT Joint Discovery
+  // 1. Universal Bone / VSPLAT Joint & GPU Skinning Discovery
   // ------------------------------------------------------------------
   const STANDARD_JOINT_NAMES = [
-    'pelvis', 'hips', 'spine_01', 'spine_02', 'spine_03', 'spine', 'spine1', 'spine2',
+    'root', 'pelvis', 'hips', 'spine_01', 'spine_02', 'spine_03', 'spine', 'spine1', 'spine2',
     'neck_01', 'neck', 'head',
     'clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l',
     'clavicle_r', 'upperarm_r', 'lowerarm_r', 'hand_r',
@@ -63,10 +63,13 @@ export function createIKManager(ctx) {
 
   const BONE_NAME_HINT_RE = /(pelvis|hip|spine|chest|neck|head|clavicle|shoulder|upperarm|lowerarm|forearm|arm|hand|wrist|thigh|calf|shin|leg|knee|foot|ankle|toe|facial|jaw|lip|eyelid)/i;
 
-  function collectAllBonesAndSkeletons(root) {
+  function collectAllBonesAndSkinTargets(root) {
     const bones = [];
     const seen = new Set();
     const skeletons = new Set();
+    const boneTextures = new Set();
+    const boneMatrixArrays = new Set();
+    const meshes = [];
 
     const addNode = (b, forceName = null) => {
       if (!b || typeof b !== 'object' || seen.has(b)) return;
@@ -101,6 +104,15 @@ export function createIKManager(ctx) {
           } catch {}
         }
       }
+      // Scan direct properties for skinning textures / bone Float32Arrays
+      for (const val of Object.values(obj)) {
+        if (!val) continue;
+        if (val.isDataTexture && val.image?.data instanceof Float32Array && val.image.data.length >= 64) {
+          boneTextures.add(val);
+        } else if (val instanceof Float32Array && val.length >= 16 * 20) {
+          boneMatrixArrays.add(val);
+        }
+      }
     };
 
     inspectContainer(root);
@@ -111,12 +123,34 @@ export function createIKManager(ctx) {
         skeletons.add(o.skeleton);
         if (Array.isArray(o.skeleton.bones)) o.skeleton.bones.forEach((b) => addNode(b));
       }
+      if (o.isMesh || o.isPoints) {
+        meshes.push(o);
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (!m?.uniforms) continue;
+          for (const [uName, u] of Object.entries(m.uniforms)) {
+            const v = u?.value;
+            if (!v) continue;
+            if (v.isDataTexture && v.image?.data instanceof Float32Array && /bone|skin|joint|pose|mat/i.test(uName)) {
+              boneTextures.add(v);
+            } else if (v instanceof Float32Array && v.length >= 16 * 20 && /bone|skin|joint|pose|mat/i.test(uName)) {
+              boneMatrixArrays.add(v);
+            }
+          }
+        }
+      }
       if (o.isBone || (o.name && BONE_NAME_HINT_RE.test(o.name) && o !== root)) {
         addNode(o);
       }
     });
 
-    return { bones, skeletons: Array.from(skeletons) };
+    return {
+      bones,
+      skeletons: Array.from(skeletons),
+      boneTextures: Array.from(boneTextures),
+      boneMatrixArrays: Array.from(boneMatrixArrays),
+      meshes
+    };
   }
 
   function findBone(bones, patterns) {
@@ -133,7 +167,7 @@ export function createIKManager(ctx) {
   }
 
   function mapCharacterRig(root) {
-    const { bones, skeletons } = collectAllBonesAndSkeletons(root);
+    const { bones, skeletons, boneTextures, boneMatrixArrays, meshes } = collectAllBonesAndSkinTargets(root);
 
     const map = {
       hips: findBone(bones, [/^pelvis$/i, /^hips?$/i, /pelvis/i, /hips?/i, /^root_?jnt$/i]),
@@ -145,12 +179,12 @@ export function createIKManager(ctx) {
       leftShoulder: findBone(bones, [/clavicle_l$/i, /leftshoulder/i, /shoulder[_.]?l/i, /clavicle[_.]?l/i]),
       leftUpperArm: findBone(bones, [/upperarm_l$/i, /leftarm$/i, /leftupperarm/i, /upper[_.]?arm[_.]?l/i, /arm[_.]?l$/i]),
       leftForeArm: findBone(bones, [/lowerarm_l$/i, /leftforearm/i, /lower[_.]?arm[_.]?l/i, /forearm[_.]?l/i]),
-      leftHand: findBone(bones, [/^hand_l$/i, /lefthand$/i, /hand[_.]?l$/i, /wrist[_.]?l/i]),
+      leftHand: findBone(bones, [/^hand_l$/i, /lefthand$/i, /hand[_.]?l/i, /wrist[_.]?l/i]),
 
       rightShoulder: findBone(bones, [/clavicle_r$/i, /rightshoulder/i, /shoulder[_.]?r/i, /clavicle[_.]?r/i]),
       rightUpperArm: findBone(bones, [/upperarm_r$/i, /rightarm$/i, /rightupperarm/i, /upper[_.]?arm[_.]?r/i, /arm[_.]?r$/i]),
       rightForeArm: findBone(bones, [/lowerarm_r$/i, /rightforearm/i, /lower[_.]?arm[_.]?r/i, /forearm[_.]?r/i]),
-      rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r$/i, /wrist[_.]?r/i]),
+      rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r/i, /wrist[_.]?r/i]),
 
       leftThigh: findBone(bones, [/^thigh_l$/i, /leftupleg/i, /thigh[_.]?l/i, /upleg[_.]?l/i, /leftthigh/i]),
       leftCalf: findBone(bones, [/^calf_l$/i, /leftleg$/i, /shin[_.]?l/i, /calf[_.]?l/i, /lowerleg[_.]?l/i, /leftknee/i]),
@@ -185,11 +219,23 @@ export function createIKManager(ctx) {
     else if (bones.length > 0) rigSummary += ' | Head Talk';
     else rigSummary = 'No skeleton joints found';
 
-    return { bones, skeletons, map, morphMeshes, hasFaceBones, hasMorphs, hasLegs, rigSummary };
+    return {
+      bones,
+      skeletons,
+      boneTextures,
+      boneMatrixArrays,
+      meshes,
+      map,
+      morphMeshes,
+      hasFaceBones,
+      hasMorphs,
+      hasLegs,
+      rigSummary
+    };
   }
 
   // ------------------------------------------------------------------
-  // 2. Attach / Detach Character & VSPLAT Skinning Pipeline Hook
+  // 2. Attach / Detach Character + Rest-Face Forward + VSPLAT GPU Delta
   // ------------------------------------------------------------------
   function createHandle(item, part) {
     const mat = makeHandleMat(HANDLE_COLORS[part] || 0x38bdf8);
@@ -208,33 +254,117 @@ export function createIKManager(ctx) {
     };
   }
 
-  function flushVSplatSkinning(item) {
-    const obj = item.object;
-    const ik = item.ik;
-    if (!obj || !ik) return;
+  const _mPre = new THREE.Matrix4();
+  const _mPost = new THREE.Matrix4();
+  const _mInvPre = new THREE.Matrix4();
+  const _mDelta = new THREE.Matrix4();
+  const _mRoot = new THREE.Matrix4();
+  const _mInvRoot = new THREE.Matrix4();
+  const _mSkin = new THREE.Matrix4();
 
-    obj.updateMatrixWorld(true);
+  function snapshotPreIKJointMatrices(item) {
+    const ik = item.ik;
+    if (!ik) return;
+    item.object.updateMatrixWorld(true);
+    const bones = ik.rig.bones;
+    for (let i = 0; i < bones.length; i++) {
+      if (!ik.preMatrices[i]) ik.preMatrices[i] = new THREE.Matrix4();
+      ik.preMatrices[i].copy(bones[i].matrixWorld);
+    }
+  }
+
+  function applyGPUSkinDeltas(item) {
+    const ik = item.ik;
+    if (!ik) return;
+    item.object.updateMatrixWorld(true);
+
     for (const sk of ik.rig.skeletons) {
       try { sk.update(); } catch {}
     }
 
-    // Support @viggle/splat-engine-three internal skinning / pose commit hooks if exposed
-    const ch = obj.character;
+    const bones = ik.rig.bones;
+    const pre = ik.preMatrices;
+    const textures = ik.rig.boneTextures;
+    const arrays = ik.rig.boneMatrixArrays;
+
+    if ((textures.length > 0 || arrays.length > 0) && bones.length > 0 && pre.length === bones.length) {
+      _mRoot.copy(item.object.matrixWorld);
+      _mInvRoot.copy(_mRoot).invert();
+
+      const applyToFloatArray = (arr) => {
+        const count = Math.min(bones.length, Math.floor(arr.length / 16));
+        for (let i = 0; i < count; i++) {
+          _mPre.copy(pre[i]);
+          _mPost.copy(bones[i].matrixWorld);
+          if (_mPre.equals(_mPost)) continue;
+
+          // Character-local delta: invRoot * M_ik * inv(M_anim) * root
+          _mInvPre.copy(_mPre).invert();
+          _mDelta.copy(_mInvRoot).multiply(_mPost).multiply(_mInvPre).multiply(_mRoot);
+
+          const off = i * 16;
+          _mSkin.fromArray(arr, off);
+          _mSkin.premultiply(_mDelta);
+          _mSkin.toArray(arr, off);
+        }
+      };
+
+      for (const arr of arrays) applyToFloatArray(arr);
+      for (const tex of textures) {
+        if (tex.image?.data instanceof Float32Array) {
+          applyToFloatArray(tex.image.data);
+          tex.needsUpdate = true;
+        }
+      }
+    }
+
+    // Also notify engine-level skin methods if exposed on @viggle/splat-engine-three
+    const ch = item.object.character;
     if (ch) {
       if (typeof ch.updateMatrices === 'function') try { ch.updateMatrices(); } catch {}
       if (typeof ch.computeWorldMatrices === 'function') try { ch.computeWorldMatrices(); } catch {}
-      if (typeof ch.skin === 'function') try { ch.skin(); } catch {}
+      if (typeof ch.skin === 'function' && !ch._callingSkin) {
+        ch._callingSkin = true;
+        try { ch.skin(); } catch {}
+        ch._callingSkin = false;
+      }
       if (typeof ch.updateSkinning === 'function') try { ch.updateSkinning(); } catch {}
-      if (typeof ch.applyPose === 'function') try { ch.applyPose(); } catch {}
     }
-    if (typeof obj.skin === 'function') try { obj.skin(); } catch {}
-    if (typeof obj.updateSkinning === 'function') try { obj.updateSkinning(); } catch {}
-    if (typeof obj.updateMatrices === 'function') try { obj.updateMatrices(); } catch {}
+    if (typeof item.object.updateSkinning === 'function') try { item.object.updateSkinning(); } catch {}
   }
 
   function attachCharacter(item) {
     if (!item || item.ik) return;
+    item.object.updateMatrixWorld(true);
     const rig = mapCharacterRig(item.object);
+
+    // Calibrate true local face forward direction at rest so LookAt works accurately during any animation!
+    let headRestFwdLocal = new THREE.Vector3(0, 0, 1);
+    let neckRestFwdLocal = new THREE.Vector3(0, 0, 1);
+    {
+      const tmpV1 = new THREE.Vector3();
+      const tmpV2 = new THREE.Vector3();
+      const restFwd = new THREE.Vector3(0, 0, 1);
+      if (rig.map.leftUpperArm && rig.map.rightUpperArm) {
+        rig.map.leftUpperArm.getWorldPosition(tmpV1);
+        rig.map.rightUpperArm.getWorldPosition(tmpV2);
+        const rDir = tmpV1.sub(tmpV2).setY(0);
+        if (rDir.lengthSq() > 1e-5) {
+          rDir.normalize();
+          restFwd.crossVectors(rDir, new THREE.Vector3(0, 1, 0)).normalize();
+        }
+      }
+      if (rig.map.head) {
+        const hq = new THREE.Quaternion();
+        rig.map.head.getWorldQuaternion(hq);
+        headRestFwdLocal.copy(restFwd).applyQuaternion(hq.invert()).normalize();
+      }
+      if (rig.map.neck) {
+        const nq = new THREE.Quaternion();
+        rig.map.neck.getWorldQuaternion(nq);
+        neckRestFwdLocal.copy(restFwd).applyQuaternion(nq.invert()).normalize();
+      }
+    }
 
     const handles = {};
     if (rig.map.leftUpperArm && rig.map.leftForeArm && rig.map.leftHand) {
@@ -260,22 +390,16 @@ export function createIKManager(ctx) {
       rig,
       rigSummary: rig.rigSummary,
       handles,
+      headRestFwdLocal,
+      neckRestFwdLocal,
+      preMatrices: [],
       speech: { open: 0, wide: 0, pucker: 0, energy: 0 },
       animActive: false,
       poseAppliedThisFrame: false,
-
-      // Upper torso lean from arm over-pull (avoids root floor sliding!)
       torsoPullLean: new THREE.Vector2(0, 0),
-
-      // Balance spring physics (hips sway over planted feet)
       hipDisp: new THREE.Vector2(0, 0),
       hipVel: new THREE.Vector2(0, 0),
-      headTouchOffset: new THREE.Vector2(0, 0),
-
-      // Direct hand touch deflection on arms
       handTouchTimer: { left: 0, right: 0 },
-
-      // Blink & talk cadence
       blinkTimer: 1.5 + Math.random() * 2.5,
       blinkAmount: 0,
       talkPhase: Math.random() * 6.28
@@ -283,13 +407,13 @@ export function createIKManager(ctx) {
 
     item.ik = ikState;
 
-    // Hook VSPLAT's internal character skinning method if present so IK edits apply BEFORE GPU upload!
+    // Hook VSPLAT's internal character skinning method if present
     const ch = item.object.character;
     if (ch && typeof ch.skin === 'function' && !ch._ikHooked) {
       const origSkin = ch.skin.bind(ch);
       ch._ikHooked = true;
       ch.skin = (...args) => {
-        if (item.ik && !item.ik.poseAppliedThisFrame) {
+        if (!ch._callingSkin && item.ik && !item.ik.poseAppliedThisFrame) {
           applyCharacterPose(item, false);
           item.ik.poseAppliedThisFrame = true;
         }
@@ -297,7 +421,6 @@ export function createIKManager(ctx) {
       };
     }
 
-    // Also subscribe to VSPLAT 'update' listener & flush skinning after pose edits
     if (item.type === 'VSPLAT' && typeof item.object.addEventListener === 'function') {
       const listener = () => {
         if (!item.ik) return;
@@ -310,7 +433,14 @@ export function createIKManager(ctx) {
       ikState.vsplatListener = listener;
     }
 
-    console.log(`[IK Rig] ${item.name}:`, rig.rigSummary, Object.keys(handles));
+    console.log(`[VSPLAT/GLB IK] ${item.name}:`, {
+      summary: rig.rigSummary,
+      objKeys: Object.keys(item.object || {}),
+      charKeys: item.object?.character ? Object.keys(item.object.character) : [],
+      boneTextures: rig.boneTextures.length,
+      boneArrays: rig.boneMatrixArrays.length,
+      skeletons: rig.skeletons.length
+    });
   }
 
   function detachCharacter(item) {
@@ -354,6 +484,8 @@ export function createIKManager(ctx) {
   const _up = new THREE.Vector3(0, 1, 0);
   const _footLPos = new THREE.Vector3();
   const _footRPos = new THREE.Vector3();
+  const _headCurFwd = new THREE.Vector3();
+  const _neckCurFwd = new THREE.Vector3();
 
   function getCharacterAxes(item) {
     const m = item.ik.rig.map;
@@ -406,7 +538,6 @@ export function createIKManager(ctx) {
     bone.updateMatrixWorld(true);
   }
 
-  // Generic 2-bone solver: works for BOTH Arms (elbow pole back+down) and Legs (knee pole forward!)
   function solveTwoBoneLimb(item, rootBone, midBone, endBone, endTargetWorld, limbWeight, midHandle, isLeg, isLeft) {
     if (!rootBone || !midBone || !endBone || limbWeight <= 0.005) return;
 
@@ -434,11 +565,9 @@ export function createIKManager(ctx) {
     if (midHandle && midHandle.weight > 0.01) {
       _pole.subVectors(midHandle.target, _vA).normalize();
     } else if (isLeg) {
-      // Anatomical knee pole: strictly FORWARD (+charFwd) + slight outward
       _vD.copy(_charFwd).multiplyScalar(0.92).addScaledVector(_charRight, sideSign * 0.14).normalize();
       _pole.copy(_dir1).lerp(_vD, 0.72).normalize();
     } else {
-      // Anatomical elbow pole: BACK + DOWN + slight outward
       _vD.copy(_charFwd).multiplyScalar(-0.65).addScaledVector(_up, -0.70).addScaledVector(_charRight, sideSign * 0.35).normalize();
       _pole.copy(_dir1).lerp(_vD, 0.58).normalize();
     }
@@ -539,14 +668,14 @@ export function createIKManager(ctx) {
     const m = ik.rig.map;
     const scale = Math.max(0.05, item.object.scale.x);
 
-    // Animation stays prioritized: grabbed limbs still let the rest of the body animate!
-    const limbAnimCap = ik.animActive ? 0.78 : 0.94;
-    const lookAnimCap = ik.animActive ? 0.62 : 0.88;
+    // Snapshot pre-IK animated world matrices for VSPLAT GPU delta skinning
+    snapshotPreIKJointMatrices(item);
 
-    item.object.updateMatrixWorld(true);
+    const limbAnimCap = ik.animActive ? 0.80 : 0.95;
+    const lookAnimCap = ik.animActive ? 0.68 : 0.90;
+
     getCharacterAxes(item);
 
-    // Snapshot the animated foot world positions BEFORE hip sway so feet stay planted on floor!
     const hasLegL = !!(m.leftThigh && m.leftCalf && m.leftFoot);
     const hasLegR = !!(m.rightThigh && m.rightCalf && m.rightFoot);
     if (hasLegL) {
@@ -560,7 +689,7 @@ export function createIKManager(ctx) {
       _footRPos.y = Math.max(fy + 0.05 * scale, _footRPos.y);
     }
 
-    // A) Push & Balance Sway on Hips + Spine Lean (root NEVER slides on floor!)
+    // A) Push & Balance Sway on Hips + Spine Lean (root NEVER slides across the floor!)
     const dispMag = ik.hipDisp.length();
     const leanMag = ik.torsoPullLean.length();
 
@@ -576,7 +705,6 @@ export function createIKManager(ctx) {
       m.hips.position.add(_vA);
       m.hips.updateMatrixWorld(true);
 
-      // Counter-balance lean on spine/chest (merges cleanly over ongoing animation!)
       const leanStrength = THREE.MathUtils.clamp(dispMag / (0.28 * scale), 0, 1) * 0.30;
       if (leanStrength > 0.002) {
         _vC.set(-ik.hipDisp.x, 0, -ik.hipDisp.y).normalize();
@@ -586,7 +714,6 @@ export function createIKManager(ctx) {
       }
     }
 
-    // Upper-body lean toward over-pulled arm (without sliding root/feet on floor!)
     if (leanMag > 0.002) {
       _vC.set(ik.torsoPullLean.x, 0, ik.torsoPullLean.y);
       _vD.copy(_up).add(_vC).normalize();
@@ -594,7 +721,7 @@ export function createIKManager(ctx) {
       if (m.chest) applyWorldSwingToBone(m.chest, _up, _vD, 0.45);
     }
 
-    // B) Planted-Foot / Knee & Foot IK
+    // B) Planted-Foot / Knee & Foot IK (prevents sliding when pulled or pushed!)
     const lf = ik.handles.leftFoot;
     const lk = ik.handles.leftKnee;
     if (hasLegL) {
@@ -602,9 +729,8 @@ export function createIKManager(ctx) {
         const w = Math.min(limbAnimCap, Math.max(lf.weight, (lk?.weight || 0) * 0.75));
         const tgt = lf.weight > 0.005 ? lf.target : _footLPos;
         solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, tgt, w, lk, true, true);
-      } else if (dispMag > 0.004) {
-        // Keep left foot planted on floor while hips sway for balance!
-        const plantW = THREE.MathUtils.clamp(dispMag / (0.12 * scale), 0, 0.85);
+      } else if (dispMag > 0.002) {
+        const plantW = THREE.MathUtils.clamp(dispMag / (0.08 * scale), 0.35, 1.0);
         solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, _footLPos, plantW, null, true, true);
       }
     }
@@ -616,24 +742,31 @@ export function createIKManager(ctx) {
         const w = Math.min(limbAnimCap, Math.max(rf.weight, (rk?.weight || 0) * 0.75));
         const tgt = rf.weight > 0.005 ? rf.target : _footRPos;
         solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, tgt, w, rk, true, false);
-      } else if (dispMag > 0.004) {
-        // Keep right foot planted on floor while hips sway for balance!
-        const plantW = THREE.MathUtils.clamp(dispMag / (0.12 * scale), 0, 0.85);
+      } else if (dispMag > 0.002) {
+        const plantW = THREE.MathUtils.clamp(dispMag / (0.08 * scale), 0.35, 1.0);
         solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, _footRPos, plantW, null, true, false);
       }
     }
 
-    // C) Viewer Look-At (active even during animations!) OR Grabbed Head
+    // C) Viewer Look-At (uses true current head/neck facing direction so it works DURING animations!)
     const headHandle = ik.handles.head;
     if (m.head) {
+      m.head.getWorldQuaternion(_qWorld);
+      _headCurFwd.copy(ik.headRestFwdLocal).applyQuaternion(_qWorld).normalize();
+      if (m.neck) {
+        m.neck.getWorldQuaternion(_qWorld);
+        _neckCurFwd.copy(ik.neckRestFwdLocal).applyQuaternion(_qWorld).normalize();
+      }
+
       if (headHandle && headHandle.weight > 0.01) {
         m.head.getWorldPosition(_vA);
         _vB.subVectors(headHandle.target, _vA);
         if (_vB.lengthSq() > 1e-4) {
           _vB.normalize();
-          _vC.copy(_charFwd).lerp(_vB, 0.65).normalize();
-          if (m.neck) applyWorldSwingToBone(m.neck, _charFwd, _vC, headHandle.weight * 0.40);
-          applyWorldSwingToBone(m.head, _charFwd, _vC, headHandle.weight * 0.72);
+          if (m.neck) applyWorldSwingToBone(m.neck, _neckCurFwd, _vB, headHandle.weight * 0.38);
+          m.head.getWorldQuaternion(_qWorld);
+          _headCurFwd.copy(ik.headRestFwdLocal).applyQuaternion(_qWorld).normalize();
+          applyWorldSwingToBone(m.head, _headCurFwd, _vB, headHandle.weight * 0.72);
         }
       } else if (lookAtEnabled) {
         const viewerPos = getViewerWorldPos();
@@ -642,19 +775,22 @@ export function createIKManager(ctx) {
         const dist = _vB.length();
         if (dist > 0.15) {
           _vB.divideScalar(dist);
+          // Clamp within comfortable neck/head limits relative to torso forward
           const fwdDot = _vB.dot(_charFwd);
           const rightDot = _vB.dot(_charRight);
-          const yaw = THREE.MathUtils.clamp(Math.atan2(rightDot, Math.max(0.05, fwdDot)), -1.10, 1.10);
-          const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_vB.y, -0.95, 0.95)), -0.58, 0.58);
+          const yaw = THREE.MathUtils.clamp(Math.atan2(rightDot, Math.max(0.05, fwdDot)), -1.15, 1.15);
+          const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_vB.y, -0.95, 0.95)), -0.60, 0.60);
 
-          if (fwdDot > -0.45) {
+          if (fwdDot > -0.55) {
             const cosP = Math.cos(pitch);
             _vC.copy(_charFwd).multiplyScalar(Math.cos(yaw) * cosP)
               .addScaledVector(_charRight, Math.sin(yaw) * cosP)
               .addScaledVector(_up, Math.sin(pitch))
               .normalize();
-            if (m.neck) applyWorldSwingToBone(m.neck, _charFwd, _vC, lookAnimCap * 0.36);
-            applyWorldSwingToBone(m.head, _charFwd, _vC, lookAnimCap * 0.64);
+            if (m.neck) applyWorldSwingToBone(m.neck, _neckCurFwd, _vC, lookAnimCap * 0.36);
+            m.head.getWorldQuaternion(_qWorld);
+            _headCurFwd.copy(ik.headRestFwdLocal).applyQuaternion(_qWorld).normalize();
+            applyWorldSwingToBone(m.head, _headCurFwd, _vC, lookAnimCap * 0.72);
           }
         }
       }
@@ -666,7 +802,7 @@ export function createIKManager(ctx) {
     if (lh && (lh.weight > 0.005 || (le && le.weight > 0.005))) {
       const w = Math.min(limbAnimCap, Math.max(lh.weight, (le?.weight || 0) * 0.75));
       if (!lh.grabbed && le && le.grabbed) m.leftHand.getWorldPosition(lh.target);
-      solveTwoBoneArmWrapper(item, m.leftUpperArm, m.leftForeArm, m.leftHand, lh.target, w, le, true);
+      solveTwoBoneLimb(item, m.leftUpperArm, m.leftForeArm, m.leftHand, lh.target, w, le, false, true);
     }
 
     const rh = ik.handles.rightHand;
@@ -674,19 +810,15 @@ export function createIKManager(ctx) {
     if (rh && (rh.weight > 0.005 || (re && re.weight > 0.005))) {
       const w = Math.min(limbAnimCap, Math.max(rh.weight, (re?.weight || 0) * 0.75));
       if (!rh.grabbed && re && re.grabbed) m.rightHand.getWorldPosition(rh.target);
-      solveTwoBoneArmWrapper(item, m.rightUpperArm, m.rightForeArm, m.rightHand, rh.target, w, re, false);
+      solveTwoBoneLimb(item, m.rightUpperArm, m.rightForeArm, m.rightHand, rh.target, w, re, false, false);
     }
 
     // E) Facial Lip-Sync & Blink
     applyFacialLipSync(item);
 
     if (shouldFlushSkin) {
-      flushVSplatSkinning(item);
+      applyGPUSkinDeltas(item);
     }
-  }
-
-  function solveTwoBoneArmWrapper(item, upper, fore, hand, target, w, elbowHandle, isLeft) {
-    solveTwoBoneLimb(item, upper, fore, hand, target, w, elbowHandle, false, isLeft);
   }
 
   // ------------------------------------------------------------------
@@ -702,12 +834,10 @@ export function createIKManager(ctx) {
     if (ik.blinkTimer <= 0) ik.blinkTimer = 2.6 + Math.random() * 3.0;
     ik.blinkAmount = ik.blinkTimer < 0.14 ? Math.sin((ik.blinkTimer / 0.14) * Math.PI) : 0;
 
-    // Decay hand-touch deflection timers
     for (const side of ['left', 'right']) {
       if (ik.handTouchTimer[side] > 0) ik.handTouchTimer[side] = Math.max(0, ik.handTouchTimer[side] - dt);
     }
 
-    // Relax ungrabbed limb weights smoothly back into animation
     for (const [part, h] of Object.entries(ik.handles)) {
       const touched = (part === 'leftHand' && ik.handTouchTimer.left > 0) ||
         (part === 'rightHand' && ik.handTouchTimer.right > 0);
@@ -719,13 +849,11 @@ export function createIKManager(ctx) {
       }
     }
 
-    // Relax torso over-pull lean back to upright
     const anyArmGrabbed = ik.handles.leftHand?.grabbed || ik.handles.rightHand?.grabbed;
     if (!anyArmGrabbed) {
       ik.torsoPullLean.lerp(_vE.set(0, 0), 1 - Math.exp(-7.5 * dt));
     }
 
-    // Hip Balance Spring-Damper Recovery
     const hipsGrabbed = ik.handles.hips?.grabbed;
     if (!hipsGrabbed) {
       const stiffness = 36.0;
@@ -834,7 +962,6 @@ export function createIKManager(ctx) {
     addSeg('rightLeg', m.rightThigh, m.rightCalf, 0.075);
     addSeg('rightLeg', m.rightCalf, m.rightFoot, 0.062);
 
-    // Fallback capsule if no bones mapped
     if (out.length === 0) {
       const p = item.object.position;
       out.push({
@@ -854,11 +981,11 @@ export function createIKManager(ctx) {
     const speed = handVel.length();
 
     if (part === 'leftArm' && ik.handles.leftHand && !ik.handles.leftHand.grabbed) {
-      ik.handles.leftHand.target.copy(contactPt).addScaledVector(handDelta, 1.5);
-      ik.handTouchTimer.left = 0.14;
+      ik.handles.leftHand.target.copy(contactPt).addScaledVector(handDelta, 1.8);
+      ik.handTouchTimer.left = 0.16;
     } else if (part === 'rightArm' && ik.handles.rightHand && !ik.handles.rightHand.grabbed) {
-      ik.handles.rightHand.target.copy(contactPt).addScaledVector(handDelta, 1.5);
-      ik.handTouchTimer.right = 0.14;
+      ik.handles.rightHand.target.copy(contactPt).addScaledVector(handDelta, 1.8);
+      ik.handTouchTimer.right = 0.16;
     } else if (part === 'torso' || part === 'head') {
       const pushFactor = part === 'head' ? 0.55 : 0.95;
       const impulse = Math.min(2.8, 0.45 + speed * 0.45) * pushFactor;
@@ -946,7 +1073,6 @@ export function createIKManager(ctx) {
       ik.hipVel.x += (worldPoint.x - _pt.x) * 6.0 * dt;
       ik.hipVel.y += (worldPoint.z - _pt.z) * 6.0 * dt;
     } else if (handle.part === 'leftHand' || handle.part === 'rightHand') {
-      // Pulling arm past reach leans upper torso slightly WITHOUT sliding root/feet on floor!
       const upper = handle.part === 'leftHand' ? m.leftUpperArm : m.rightUpperArm;
       const fore = handle.part === 'leftHand' ? m.leftForeArm : m.rightForeArm;
       const hand = handle.part === 'leftHand' ? m.leftHand : m.rightHand;

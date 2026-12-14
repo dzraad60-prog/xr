@@ -3,8 +3,8 @@ import * as THREE from 'three';
 /**
  * Character IK (Arms, Clavicles, Elbows, Knees, Feet, Head, Neck, Spine, Hips),
  * Singularity-Free Non-Twisting Limb Solver, Calibrated Forearm Roll Limiter,
- * Separate Part Springs, Balance Recovery Stepping, Floor-Aligned Feet,
- * Direct Hand Pull/Lift & Relax, Smooth Viewer Look-At, & Facial Lip-Sync
+ * Mesh-Driven Contact & Grip API, Separate Part Springs, Balance Recovery Stepping,
+ * Floor-Aligned Feet, Smooth Viewer Look-At, & Facial Lip-Sync
  */
 export function createIKManager(ctx) {
   const {
@@ -245,12 +245,12 @@ export function createIKManager(ctx) {
       leftShoulder: findBone(bones, [/clavicle_l$/i, /leftshoulder/i, /shoulder[_.]?l/i, /clavicle[_.]?l/i]),
       leftUpperArm: findBone(bones, [/upperarm_l$/i, /leftarm$/i, /leftupperarm/i, /upper[_.]?arm[_.]?l/i, /arm[_.]?l$/i]),
       leftForeArm: findBone(bones, [/lowerarm_l$/i, /leftforearm/i, /lower[_.]?arm[_.]?l/i, /forearm[_.]?l/i]),
-      leftHand: findBone(bones, [/^hand_l$/i, /lefthand$/i, /hand[_.]?l$/i, /wrist[_.]?l/i]),
+      leftHand: findBone(bones, [/^hand_l$/i, /lefthand$/i, /hand[_.]?l/i, /wrist[_.]?l/i]),
 
       rightShoulder: findBone(bones, [/clavicle_r$/i, /rightshoulder/i, /shoulder[_.]?r/i, /clavicle[_.]?r/i]),
       rightUpperArm: findBone(bones, [/upperarm_r$/i, /rightarm$/i, /rightupperarm/i, /upper[_.]?arm[_.]?r/i, /arm[_.]?r$/i]),
       rightForeArm: findBone(bones, [/lowerarm_r$/i, /rightforearm/i, /lower[_.]?arm[_.]?r/i, /forearm[_.]?r/i]),
-      rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r$/i, /wrist[_.]?r/i]),
+      rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r/i, /wrist[_.]?r/i]),
 
       leftThigh: findBone(bones, [/^thigh_l$/i, /leftupleg/i, /thigh[_.]?l/i, /upleg[_.]?l/i, /leftthigh/i]),
       leftCalf: findBone(bones, [/^calf_l$/i, /leftleg$/i, /shin[_.]?l/i, /calf[_.]?l/i, /lowerleg[_.]?l/i, /leftknee/i]),
@@ -464,7 +464,6 @@ export function createIKManager(ctx) {
       headLocalFwd = fwdWorld.clone().applyQuaternion(_calQ.clone().invert()).normalize();
     }
 
-    // Calibrate rest forearm dorsal axis in bone-local space (works for any rig convention)
     const calForeDorsal = (foreBone, handBone) => {
       if (!foreBone || !handBone) return new THREE.Vector3(0, 0, 1);
       foreBone.getWorldPosition(_calA);
@@ -481,7 +480,6 @@ export function createIKManager(ctx) {
     const foreDorsalL = calForeDorsal(m.leftForeArm, m.leftHand);
     const foreDorsalR = calForeDorsal(m.rightForeArm, m.rightHand);
 
-    // Calibrate foot-sole up & forward vectors in foot-local space for natural floor contact
     const calFootFrame = (footBone, toeBone) => {
       if (!footBone) return { upLocal: new THREE.Vector3(0, 1, 0), fwdLocal: new THREE.Vector3(0, 0, 1) };
       footBone.getWorldQuaternion(_calQ);
@@ -501,7 +499,6 @@ export function createIKManager(ctx) {
     const footFrameL = calFootFrame(m.leftFoot, m.leftToe);
     const footFrameR = calFootFrame(m.rightFoot, m.rightToe);
 
-    // Calibrate rest clavicle direction in world & bone-local space
     const calClavDir = (clavBone, upperBone) => {
       if (!clavBone || !upperBone) return null;
       clavBone.getWorldPosition(_calA);
@@ -809,7 +806,6 @@ export function createIKManager(ctx) {
     commitBoneTransform(bone);
   }
 
-  // Natural clavicle shrug/protraction so reaching overhead or forward looks anatomical
   function solveClavicleAssist(item, clavBone, upperBone, clavLocalDir, endTargetWorld, limbWeight) {
     if (!clavBone || !upperBone || !clavLocalDir || limbWeight <= 0.02) return;
     clavBone.getWorldPosition(_vA);
@@ -823,7 +819,6 @@ export function createIKManager(ctx) {
     if (dist < 0.08) return;
     _clavTgtDir.divideScalar(dist);
 
-    // Clavicle follows ~26% of overhead lift & forward reach (capped cleanly)
     const upLift = THREE.MathUtils.clamp((_clavTgtDir.y - 0.05) * 0.34, -0.08, 0.28);
     const fwdReach = THREE.MathUtils.clamp(_clavTgtDir.dot(_charFwd) * 0.22, -0.06, 0.22);
     _vD.copy(_clavCurDir)
@@ -850,7 +845,6 @@ export function createIKManager(ctx) {
     }
   }
 
-  // Singularity-free 2-bone solver with calibrated forearm roll & adaptive elbow pole
   function solveTwoBoneLimb(item, rootBone, midBone, endBone, endTargetWorld, limbWeight, midHandle, isLeg, isLeft, dt = 0.016) {
     if (!rootBone || !midBone || !endBone || limbWeight <= 0.005) return;
     const ik = item.ik;
@@ -883,7 +877,6 @@ export function createIKManager(ctx) {
       _vD.copy(_charFwd).multiplyScalar(0.92).addScaledVector(_charRight, sideSign * 0.16).normalize();
       _pole.copy(_dir1).lerp(_vD, 0.72).normalize();
     } else {
-      // Anatomical elbow pole: adapts smoothly for overhead, low, & cross-chest reaches
       const relY = endTargetWorld.y - _vA.y;
       const overheadBlend = THREE.MathUtils.clamp((relY / (L1 + L2) + 0.1) * 0.85, 0, 1);
       const crossChest = THREE.MathUtils.clamp(-_toTgt.dot(_charRight) * sideSign, 0, 1);
@@ -902,13 +895,11 @@ export function createIKManager(ctx) {
         smPole.copy(_vD);
         if (isLeft) ik.hasPoleL = true; else ik.hasPoleR = true;
       } else {
-        // Fast 18 Hz filter: smooths out pole transitions with no noticeable lag
         smPole.lerp(_vD, 1 - Math.exp(-18 * dt)).normalize();
       }
       _pole.copy(smPole);
     }
 
-    // Singularity-free Gram-Schmidt orthogonalization
     _ortho.copy(_pole).addScaledVector(_toTgt, -_pole.dot(_toTgt));
     const orthoLenSq = _ortho.lengthSq();
     if (orthoLenSq < 0.09) {
@@ -940,7 +931,6 @@ export function createIKManager(ctx) {
     _dir2.subVectors(_vC, _vB).normalize();
     applyWorldSwingToBone(midBone, _dir2, _des2, limbWeight);
 
-    // Calibrated forearm twist limiter (uses rig-calibrated dorsal axis, never assumes world +Y)
     if (!isLeg) {
       const sideKey = isLeft ? 'left' : 'right';
       const dorsalLocal = isLeft ? ik.foreDorsalL : ik.foreDorsalR;
@@ -1195,7 +1185,6 @@ export function createIKManager(ctx) {
       _footRPos.y = Math.max(fy + 0.04 * scale, _footRPos.y);
     }
 
-    // A) Lift + Hip Sway + Independent Torso Lean & Twist + Subtle Idle Breathing
     const dispMag = ik.hipDisp.length();
     const leanMag = ik.torsoPullLean.length();
     const torsoMag = ik.torsoSpring.disp.length();
@@ -1217,13 +1206,11 @@ export function createIKManager(ctx) {
         if (Math.abs(totalYaw) > 0.002) applyWorldAxisTwistToBone(m.chest, _up, totalYaw * 0.58);
       }
     } else if (!ik.animActive && m.chest) {
-      // Subtle organic chest breathing when standing idle
       const breath = Math.sin(ik.idleTime * 1.45) * 0.016;
       _vD.copy(_up).addScaledVector(_charFwd, breath).normalize();
       applyWorldSwingToBone(m.chest, _up, _vD, 0.45);
     }
 
-    // B) Balance step arc, OR feet pinned to world anchors, OR grabbed knee / foot IK
     const bs = ik.balanceStep;
     const lf = ik.handles.leftFoot;
     const lk = ik.handles.leftKnee;
@@ -1297,7 +1284,6 @@ export function createIKManager(ctx) {
       }
     }
 
-    // C) Smooth Chest-Neck-Head Gaze Look-At + Head Spring
     const headHandle = ik.handles.head;
     if (m.head) {
       m.head.getWorldQuaternion(_qWorld);
@@ -1322,7 +1308,6 @@ export function createIKManager(ctx) {
           _vB.divideScalar(dist);
           const fwdDot = _vB.dot(_charFwd);
           const rightDot = _vB.dot(_charRight);
-          // Smooth falloff behind the character instead of snapping abruptly
           const coneFade = THREE.MathUtils.smoothstep(fwdDot, -0.78, 0.08);
           const yaw = THREE.MathUtils.clamp(Math.atan2(rightDot, Math.max(0.05, fwdDot)) + ik.headSpring.disp.x, -1.18, 1.18);
           const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_vB.y, -0.95, 0.95)) + ik.headSpring.disp.y, -0.62, 0.62);
@@ -1364,7 +1349,6 @@ export function createIKManager(ctx) {
       }
     }
 
-    // D) Left & Right Clavicle Assist + Arm 2-Bone IK
     const lh = ik.handles.leftHand;
     const le = ik.handles.leftElbow;
     if (lh && (lh.weight > 0.005 || (le && le.weight > 0.005))) {
@@ -1383,12 +1367,10 @@ export function createIKManager(ctx) {
       solveTwoBoneLimb(item, m.rightUpperArm, m.rightForeArm, m.rightHand, rh.target, w, re, false, false, dt);
     }
 
-    // E) Generic Body-Part Grabs (CCD over grabbed joint & up to 3 ancestors)
     for (const h of ik.bodyHandles.values()) {
       if (h.weight > 0.005) solveBodyChain(h, h.weight);
     }
 
-    // F) Facial Lip-Sync & Blink
     applyFacialLipSync(item);
 
     endPose(item);
@@ -1566,7 +1548,7 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 8. Character Collision Capsules & Realistic Hand Touch / Balance Step
+  // 8. Mesh-Driven Character Interaction (Real Mesh Controls the IK!)
   // ------------------------------------------------------------------
   const _capA = new THREE.Vector3();
   const _capB = new THREE.Vector3();
@@ -1581,7 +1563,7 @@ export function createIKManager(ctx) {
       if (!b1 || !b2) return;
       b1.getWorldPosition(_capA);
       b2.getWorldPosition(_capB);
-      out.push({ item, part, a: _capA.clone(), b: _capB.clone(), r: r * s });
+      out.push({ item, part, bone: b2, a: _capA.clone(), b: _capB.clone(), r: r * s });
     };
 
     if (m.hips && m.chest) addSeg('torso', m.hips, m.chest, 0.135);
@@ -1591,7 +1573,7 @@ export function createIKManager(ctx) {
       m.head.getWorldPosition(_capA);
       _capB.copy(_capA);
       _capB.y += 0.14 * s;
-      out.push({ item, part: 'head', a: _capA.clone(), b: _capB.clone(), r: 0.105 * s });
+      out.push({ item, part: 'head', bone: m.head, a: _capA.clone(), b: _capB.clone(), r: 0.105 * s });
     }
     addSeg('leftArm', m.leftUpperArm, m.leftForeArm, 0.056);
     addSeg('leftArm', m.leftForeArm, m.leftHand, 0.050);
@@ -1605,7 +1587,7 @@ export function createIKManager(ctx) {
     if (out.length === 0) {
       const p = item.object.position;
       out.push({
-        item, part: 'torso',
+        item, part: 'torso', bone: m.hips || null,
         a: new THREE.Vector3(p.x, p.y + 0.25 * s, p.z),
         b: new THREE.Vector3(p.x, p.y + 1.55 * s, p.z),
         r: 0.24 * s
@@ -1629,6 +1611,34 @@ export function createIKManager(ctx) {
     if (st.offset.lengthSq() > maxOffset * maxOffset) st.offset.setLength(maxOffset);
     _touchDesired.copy(st.anchor).add(st.offset).add(normalPush);
     handle.target.lerp(_touchDesired, 0.58);
+  }
+
+  function classifyBoneToPart(ik, bone) {
+    if (!bone || !ik?.rig?.map) return 'torso';
+    const m = ik.rig.map;
+    let cur = bone;
+    for (let hop = 0; hop < 3 && cur; hop++) {
+      if (cur === m.leftHand || cur === m.leftForeArm || cur === m.leftUpperArm || cur === m.leftShoulder) return 'leftArm';
+      if (cur === m.rightHand || cur === m.rightForeArm || cur === m.rightUpperArm || cur === m.rightShoulder) return 'rightArm';
+      if (cur === m.leftFoot || cur === m.leftCalf || cur === m.leftThigh || cur === m.leftToe) return 'leftLeg';
+      if (cur === m.rightFoot || cur === m.rightCalf || cur === m.rightThigh || cur === m.rightToe) return 'rightLeg';
+      if (cur === m.head || cur === m.neck) return 'head';
+      if (cur === m.chest || cur === m.spine || cur === m.hips) return 'torso';
+      cur = cur.parent;
+    }
+    const nm = String(bone.name || '');
+    if (/head|neck|jaw|face/i.test(nm)) return 'head';
+    const isL = /(left|_l$|\.l$)/i.test(nm);
+    const isR = /(right|_r$|\.r$)/i.test(nm);
+    if (/hand|wrist|arm|finger|thumb|index|middle|ring|pinky|clavicle|shoulder/i.test(nm)) {
+      if (isL && !isR) return 'leftArm';
+      if (isR && !isL) return 'rightArm';
+    }
+    if (/foot|calf|shin|thigh|leg|knee|toe/i.test(nm)) {
+      if (isL && !isR) return 'leftLeg';
+      if (isR && !isL) return 'rightLeg';
+    }
+    return 'torso';
   }
 
   function collideVRHandWithCharacter(item, part, contactPt, handVel, handDelta, dt, contactNormal = null, pen = 0.015) {
@@ -1679,7 +1689,6 @@ export function createIKManager(ctx) {
       getCharacterAxes(item);
       ik.torsoSpring.vel.x = THREE.MathUtils.clamp(ik.torsoSpring.vel.x + _pushVec.x * 26.0, -4.0, 4.0);
       ik.torsoSpring.vel.z = THREE.MathUtils.clamp(ik.torsoSpring.vel.z + _pushVec.z * 26.0, -4.0, 4.0);
-      // Off-center shoulder push adds natural torso twist yaw
       if (ik.rig.map.hips) {
         ik.rig.map.hips.getWorldPosition(_pt);
         const sideOffset = contactPt.clone().sub(_pt).dot(_charRight);
@@ -1706,8 +1715,74 @@ export function createIKManager(ctx) {
     }
   }
 
+  // Called by hands.js whenever a finger/palm hits an actual triangle on the character's mesh
+  function collideMeshContact(item, bone, hitPoint, hitNormal, pen, handVel, handDelta, dt) {
+    const ik = item?.ik;
+    if (!ik) return;
+    const part = classifyBoneToPart(ik, bone);
+    collideVRHandWithCharacter(item, part, hitPoint, handVel, handDelta, dt, hitNormal, pen);
+  }
+
+  const _gripInvMat = new THREE.Matrix4();
+  const _gripTmpPt = new THREE.Vector3();
+
+  function selectHandleForMeshBone(item, bone) {
+    const ik = item.ik;
+    const m = ik.rig.map;
+    const part = classifyBoneToPart(ik, bone);
+    if (part === 'leftArm' && ik.handles.leftHand) return ik.handles.leftHand;
+    if (part === 'rightArm' && ik.handles.rightHand) return ik.handles.rightHand;
+    if (part === 'leftLeg' && ik.handles.leftFoot) return ik.handles.leftFoot;
+    if (part === 'rightLeg' && ik.handles.rightFoot) return ik.handles.rightFoot;
+    if (part === 'head' && ik.handles.head) return ik.handles.head;
+    if (bone === m.hips && ik.handles.hips) return ik.handles.hips;
+    if (bone) return getBodyHandle(item, bone);
+    return ik.handles.hips || null;
+  }
+
+  // Initiates a mesh-anchored grip on the character (only called on genuine mesh surface wrap!)
+  function beginMeshGrip(item, bone, contactWorldPoint) {
+    if (!item?.ik) return null;
+    const handle = selectHandleForMeshBone(item, bone);
+    if (!handle) return null;
+    const anchorBone = bone || handleBone(handle);
+    if (!anchorBone) return null;
+
+    anchorBone.updateMatrixWorld(true);
+    _gripInvMat.copy(anchorBone.matrixWorld).invert();
+    const boneLocalPt = contactWorldPoint.clone().applyMatrix4(_gripInvMat);
+
+    beginGrab(handle, contactWorldPoint);
+    return {
+      item,
+      bone: anchorBone,
+      handle,
+      boneLocalPt,
+      palmToMeshOffset: new THREE.Vector3()
+    };
+  }
+
+  function moveMeshGrip(grip, palmWorldPoint, dt) {
+    if (!grip || !grip.handle) return;
+    _gripTmpPt.copy(palmWorldPoint);
+    if (grip.palmToMeshOffset) _gripTmpPt.add(grip.palmToMeshOffset);
+    moveGrab(grip.handle, _gripTmpPt, dt);
+  }
+
+  function endMeshGrip(grip) {
+    if (!grip || !grip.handle) return;
+    endGrab(grip.handle);
+  }
+
+  function getGrabbedBoneWorldPos(grip, outVec) {
+    if (!grip?.bone) return false;
+    grip.bone.updateMatrixWorld(true);
+    outVec.copy(grip.boneLocalPt).applyMatrix4(grip.bone.matrixWorld);
+    return true;
+  }
+
   // ------------------------------------------------------------------
-  // 9. Direct Bare-Hand / Controller Grabbing + IK Handle Grab API
+  // 9. Direct Body Grabbing + IK Handle Grab API
   // ------------------------------------------------------------------
   const _pt = new THREE.Vector3();
   const _closest = new THREE.Vector3();
@@ -2132,6 +2207,11 @@ export function createIKManager(ctx) {
     endGrab,
     getCharacterBodyCapsules,
     collideVRHandWithCharacter,
+    collideMeshContact,
+    beginMeshGrip,
+    moveMeshGrip,
+    endMeshGrip,
+    getGrabbedBoneWorldPos,
     retargetGltfClip,
     sampleRetargetedClip,
     update

@@ -473,8 +473,8 @@
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
       <select id="vrPreset" title="VR Resolution & Stability Profile">
         <option value="maxfps">VR: Balanced (1.00x / 160K)</option>
-        <option value="smooth" selected>VR: High Crisp (1.15x / 260K)</option>
-        <option value="ultrasharp">VR: Ultra HD (1.30x / 340K)</option>
+        <option value="smooth">VR: High Crisp (1.15x / 260K)</option>
+        <option value="ultrasharp" selected>VR: Ultra HD (1.30x / 340K)</option>
         <option value="nograin">VR: Zero-Grain Full (1.15x)</option>
       </select>
       <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
@@ -833,11 +833,11 @@
       lodRenderScale: 1.05,
       coneFov0: 100,
       coneFov: 160,
-      coneFoveate: 0.82,
-      behindFoveate: 0.40,
+      coneFoveate: 1.0,
+      behindFoveate: 1.0,
       focalAdjustment: 1.0,
       preBlurAmount: 0.0,
-      blurAmount: 0.22
+      blurAmount: 0.05
     });
     scene.add(spark);
 
@@ -848,17 +848,17 @@
       maxfps: {
         scale: 1.00, lodSplatCount: 160_000, lodRenderScale: 1.35,
         maxStdDev: Math.sqrt(4.5), maxPixelRadius: 82, minAlpha: 3.5 / 255, maxSh: 0,
-        coneFov0: 88, coneFov: 148, coneFoveate: 0.68, behindFoveate: 0.30, minSortIntervalMs: 20
+        coneFov0: 88, coneFov: 148, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 20
       },
       smooth: {
         scale: 1.15, lodSplatCount: 260_000, lodRenderScale: 1.10,
         maxStdDev: Math.sqrt(4.9), maxPixelRadius: 96, minAlpha: 2.2 / 255, maxSh: 1,
-        coneFov0: 105, coneFov: 165, coneFoveate: 0.85, behindFoveate: 0.45, minSortIntervalMs: 14
+        coneFov0: 105, coneFov: 165, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 14
       },
       ultrasharp: {
         scale: 1.30, lodSplatCount: 340_000, lodRenderScale: 1.00,
         maxStdDev: Math.sqrt(5.1), maxPixelRadius: 108, minAlpha: 2.0 / 255, maxSh: 1,
-        coneFov0: 112, coneFov: 170, coneFoveate: 0.88, behindFoveate: 0.50, minSortIntervalMs: 14
+        coneFov0: 112, coneFov: 170, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 14
       },
       nograin: {
         scale: 1.15, lodSplatCount: 520_000, lodRenderScale: 1.00,
@@ -889,7 +889,7 @@
       spark.maxPixelRadius = p.maxPixelRadius;
       spark.minAlpha = p.minAlpha;
       spark.clipXY = 1.18;
-      spark.blurAmount = 0.22;
+      spark.blurAmount = 0.05;
       spark.coneFov0 = p.coneFov0;
       spark.coneFov = p.coneFov;
       spark.coneFoveate = p.coneFoveate;
@@ -907,7 +907,7 @@
       spark.maxPixelRadius = 140;
       spark.minAlpha = 2.0 / 255;
       spark.clipXY = 1.18;
-      spark.blurAmount = 0.22;
+      spark.blurAmount = 0.05;
       spark.coneFov0 = 100;
       spark.coneFov = 160;
       spark.coneFoveate = 0.82;
@@ -923,7 +923,7 @@
     renderer.xr.addEventListener('sessionstart', () => {
       const session = renderer.xr.getSession();
       // Foveation lowers peripheral sharpness to save GPU time. Keep it light so the image stays sharp.
-      try { renderer.xr.setFoveation(0.3); } catch {}
+      try { renderer.xr.setFoveation(0); } catch {}
       gizmoHelper.visible = false;
       applyVRSettings();
 
@@ -964,6 +964,8 @@
       }).catch(() => {});
     }
 
+    const XR_FRAMEBUFFER_SCALE = 1.5; // raise toward 2.0 for sharper output if the headset keeps up
+
     async function startXR(mode) {
       ensureAudioContext();
       const existing = renderer.xr.getSession();
@@ -973,7 +975,7 @@
       }
       try {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
+        try { renderer.xr.setFramebufferScaleFactor(Math.max(p.scale, XR_FRAMEBUFFER_SCALE)); } catch {}
         const session = await navigator.xr.requestSession(mode, {
           optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
         });
@@ -1080,18 +1082,12 @@
       const inXR = renderer.xr.isPresenting;
       perfDot.style.background = tier === 0 ? 'var(--good)' : tier === 1 ? 'var(--warn)' : 'var(--err)';
       if (inXR) {
+        // XR: never cut splat count or pixel radius mid-session. Those cuts are what made
+        // the image blurry and made detail pop in and out. Only the sort rate may adapt.
+        applyVRSettings();
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        if (tier === 0) {
-          applyVRSettings();
-        } else if (tier === 1) {
-          spark.lodSplatCount = Math.min(p.lodSplatCount, 185_000);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 20);
-          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 84);
-        } else {
-          spark.lodSplatCount = Math.min(p.lodSplatCount, 130_000);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 28);
-          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 70);
-        }
+        if (tier === 1) spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 20);
+        else if (tier === 2) spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 28);
       } else {
         // Desktop: splat LOD and sort rate only. Pixel ratio stays fixed (see note above).
         if (tier === 0) {
@@ -1851,7 +1847,7 @@
       getContentRoot: () => contentRoot,
       getSelected: () => selectedItem,
       onToast: showToast,
-      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(false, true)
+      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(true, false)
     });
 
     vrArmsBtn.onclick = () => vrArmsInput.click();

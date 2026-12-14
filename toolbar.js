@@ -565,10 +565,10 @@ export function createVRToolbar(ctx) {
     const cy = (1 - uv.y) * CH;
     for (const b of buttons) {
       if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
-        return { btn: b, isHandle: false, dist: hits[0].distance };
+        return { btn: b, isHandle: false, dist: hits[0].distance, point: hits[0].point.clone() };
       }
     }
-    return { btn: null, isHandle: false, dist: hits[0].distance };
+    return { btn: null, isHandle: false, dist: hits[0].distance, point: hits[0].point.clone() };
   }
 
   const _localTip = new THREE.Vector3();
@@ -815,7 +815,8 @@ export function createVRToolbar(ctx) {
       for (let i = 0; i < 2; i++) {
         if (!ctrlConnected[i]) continue;
         const wantPanelGrab = (triggers[i] || grips[i]) && !(prevTrigger[i] || prevGrip[i]);
-        if (wantPanelGrab && panelHitCtrl[i]?.isHandle) {
+        const hitP = panelHitCtrl[i];
+        if (wantPanelGrab && hitP && (hitP.isHandle || !hitP.btn)) {
           panelDragMode = 'ctrl';
           panelDragSlot = i;
           panelDragDist = THREE.MathUtils.clamp(panelHitCtrl[i].dist, 0.30, 3.0);

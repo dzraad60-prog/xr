@@ -123,6 +123,7 @@
       font-size: 11px;
       color: var(--muted);
       padding: 0 4px;
+      font-variant-numeric: tabular-nums;
     }
     input[type="range"] {
       width: 58px;
@@ -468,22 +469,26 @@
     <div class="bar">
       <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
-      <select id="vrPreset" title="VR Resolution & Stability Profile">
-        <option value="maxfps">VR: Balanced (1.00x / 220K)</option>
-        <option value="smooth" selected>VR: High Crisp (1.15x / 300K)</option>
-        <option value="ultrasharp">VR: Ultra HD (1.25x / 380K)</option>
-        <option value="nograin">VR: Zero-Grain Full (1.15x / 520K)</option>
+      <select id="vrPreset" title="XR Display Render Resolution & Foveation (separate from Splat Detail)">
+        <option value="maxfps">XR Render: 1.00x (Fast)</option>
+        <option value="smooth" selected>XR Render: 1.15x (Crisp)</option>
+        <option value="ultrasharp">XR Render: 1.25x (Ultra)</option>
+        <option value="nograin">XR Render: 1.35x (Max)</option>
       </select>
+      <label class="slider-wrap" title="Gaussian Splat LoD Budget (350K - 500K, default 400K)">
+        Splats <input id="splatResSlider" type="range" min="350000" max="500000" step="10000" value="400000" />
+        <span id="splatResVal">400K</span>
+      </label>
       <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
-      <button id="autoPerfBtn" class="active" title="Adapt unseen behind-head splats & SH on heavy frames without reducing resolution">Auto-Perf: ON</button>
+      <button id="autoPerfBtn" class="active" title="Adapt peripheral foveation safely on heavy frames without reducing resolution">Auto-Perf: ON</button>
       <button id="realismBtn" title="Realism: light bleed & edges, god rays, soft shadows, reflections, haze, depth blur">Realism: OFF</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
       <button id="frameBtn" title="Frame scene [F]">Frame</button>
       <button id="clearBtn">Clear</button>
-      <label class="slider-wrap" title="Brightness (Splats & GLB)">
-        Exp <input id="expSlider" type="range" min="0.20" max="1.40" step="0.05" value="0.80" />
-        <span id="expVal">0.80</span>
+      <label class="slider-wrap" title="Natural Exposure (Splats & GLB)">
+        Exp <input id="expSlider" type="range" min="0.20" max="1.50" step="0.05" value="1.00" />
+        <span id="expVal">1.00</span>
       </label>
       <select id="dprSelect" title="Desktop Resolution Scale">
         <option value="1">1.0x</option>
@@ -595,7 +600,7 @@
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; XR: B / Left Thumbs-Up = VR↔AR, Left Palm = HUD &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
   </div>
 
@@ -682,6 +687,8 @@
     const vrBtn = document.getElementById('vrBtn');
     const arBtn = document.getElementById('arBtn');
     const vrPreset = document.getElementById('vrPreset');
+    const splatResSlider = document.getElementById('splatResSlider');
+    const splatResVal = document.getElementById('splatResVal');
     const vrArmsBtn = document.getElementById('vrArmsBtn');
     const collisionBtn = document.getElementById('collisionBtn');
     const autoPerfBtn = document.getElementById('autoPerfBtn');
@@ -746,7 +753,7 @@
       updateScenePanelVisibility();
     };
 
-    // 1. WebGL2 Renderer
+    // 1. WebGL2 Renderer — Real Camera Tone Mapping & Color Reproduction
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -756,7 +763,9 @@
       depth: true
     });
     renderer.shadowMap.enabled = false;
-    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.toneMapping = THREE.AgXToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
 
@@ -771,16 +780,16 @@
     }
     applyDPR();
 
-    // 2. Scene, XR Rig, Lighting
+    // 2. Scene, XR Rig, & Natural Daylight Lighting
     const scene = new THREE.Scene();
     const bgColor = new THREE.Color(0x040507);
     scene.background = bgColor;
-    scene.environmentIntensity = 0.26;
+    scene.environmentIntensity = 0.36;
 
     const xrRig = new THREE.Group();
     scene.add(xrRig);
 
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.03, 5000);
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 800);
     camera.position.set(0, 1.5, 4.2);
     xrRig.add(camera);
 
@@ -808,60 +817,55 @@
       syncInspectorInputs();
     });
 
-    const hemiLight = new THREE.HemisphereLight(0xa5b4fc, 0x0f172a, 0.28);
+    const hemiLight = new THREE.HemisphereLight(0xf3f6fa, 0x2b2622, 0.38);
     scene.add(hemiLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.68);
+    const dirLight = new THREE.DirectionalLight(0xfffaf2, 0.90);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.24);
+    const rimLight = new THREE.DirectionalLight(0xdbeafe, 0.24);
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer — Balanced Quest WebXR Tuning (Crisp, Low Overdraw, Zero Pop)
+    // 3. SparkRenderer — Crisp, Stable, High-Detail Gaussian Splat Rendering
     const spark = new SparkRenderer({
       renderer,
-      preUpdate: false,
+      preUpdate: true,
       sortRadial: true,
-      maxStdDev: Math.sqrt(4.9),
+      minSortIntervalMs: 0,
+      maxStdDev: Math.sqrt(6.5),
       maxPixelRadius: 128,
-      minAlpha: 2.4 / 255,
-      clipXY: 1.28,
-      lodRenderScale: 0.92,
-      coneFov0: 100,
-      coneFov: 160,
-      coneFoveate: 0.92,
-      behindFoveate: 0.42,
-      focalAdjustment: 1.35,
+      minAlpha: 1.0 / 255,
+      clipXY: 1.45,
+      lodSplatCount: 400_000,
+      lodRenderScale: 0.72,
+      coneFov0: 92,
+      coneFov: 145,
+      coneFoveate: 0.85,
+      outsideFoveate: 0.36,
+      behindFoveate: 0.22,
+      focalAdjustment: 1.62,
       preBlurAmount: 0.0,
-      blurAmount: 0.06
+      blurAmount: 0.16
     });
     scene.add(spark);
 
     const contentRoot = new THREE.Group();
     scene.add(contentRoot);
 
+    // Display Render Resolution Profiles (decoupled from Splat Budget 350K-500K!)
     const VR_PRESETS = {
-      maxfps: {
-        scale: 1.00, lodSplatCount: 220_000, lodRenderScale: 1.05,
-        maxStdDev: Math.sqrt(4.6), maxPixelRadius: 96, minAlpha: 2.8 / 255, maxSh: 0,
-        coneFov0: 95, coneFov: 155, coneFoveate: 0.90, behindFoveate: 0.35, minSortIntervalMs: 12
-      },
-      smooth: {
-        scale: 1.15, lodSplatCount: 300_000, lodRenderScale: 0.95,
-        maxStdDev: Math.sqrt(4.9), maxPixelRadius: 112, minAlpha: 2.2 / 255, maxSh: 1,
-        coneFov0: 105, coneFov: 165, coneFoveate: 0.92, behindFoveate: 0.45, minSortIntervalMs: 10
-      },
-      ultrasharp: {
-        scale: 1.25, lodSplatCount: 380_000, lodRenderScale: 0.88,
-        maxStdDev: Math.sqrt(5.1), maxPixelRadius: 128, minAlpha: 2.0 / 255, maxSh: 1,
-        coneFov0: 112, coneFov: 170, coneFoveate: 0.95, behindFoveate: 0.55, minSortIntervalMs: 8
-      },
-      nograin: {
-        scale: 1.15, lodSplatCount: 520_000, lodRenderScale: 0.85,
-        maxStdDev: Math.sqrt(5.2), maxPixelRadius: 140, minAlpha: 1.8 / 255, maxSh: 1,
-        coneFov0: 140, coneFov: 180, coneFoveate: 1.0, behindFoveate: 0.70, minSortIntervalMs: 6
-      }
+      maxfps:     { scale: 1.00, foveation: 0.65, maxSh: 1 },
+      smooth:     { scale: 1.15, foveation: 0.55, maxSh: 1 },
+      ultrasharp: { scale: 1.25, foveation: 0.45, maxSh: 1 },
+      nograin:    { scale: 1.35, foveation: 0.35, maxSh: 2 }
     };
+
+    let splatBudget = THREE.MathUtils.clamp(parseInt(splatResSlider.value, 10) || 400_000, 350_000, 500_000);
+
+    function updateSplatBudgetUI() {
+      splatResVal.textContent = `${Math.round(splatBudget / 1000)}K`;
+    }
+    updateSplatBudgetUI();
 
     function setSplatsMaxSh(targetSh) {
       contentRoot.traverse((node) => {
@@ -878,110 +882,233 @@
 
     function applyVRSettings() {
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-      spark.preUpdate = false;
+      spark.preUpdate = false; // Zero frame-deadline CPU/GPU stall in XR
       spark.sortRadial = true;
-      spark.lodSplatCount = p.lodSplatCount;
-      spark.lodRenderScale = p.lodRenderScale;
-      spark.maxStdDev = p.maxStdDev;
-      spark.maxPixelRadius = p.maxPixelRadius;
-      spark.minAlpha = p.minAlpha;
-      spark.clipXY = 1.28;
-      spark.focalAdjustment = 1.35;
+      spark.minSortIntervalMs = 0; // Never skip head-turn sort updates
+      spark.lodSplatCount = splatBudget;
+      spark.lodRenderScale = 0.72;
+      spark.maxStdDev = Math.sqrt(6.5);
+      spark.maxPixelRadius = 128;
+      spark.minAlpha = 1.0 / 255;
+      spark.clipXY = 1.45;
+      spark.focalAdjustment = 1.62;
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.06;
-      spark.coneFov0 = p.coneFov0;
-      spark.coneFov = p.coneFov;
-      spark.coneFoveate = p.coneFoveate;
-      spark.behindFoveate = p.behindFoveate;
-      spark.minSortIntervalMs = p.minSortIntervalMs;
+      spark.blurAmount = 0.16;
+      spark.coneFov0 = 92;
+      spark.coneFov = 145;
+      spark.coneFoveate = 0.85;
+      spark.outsideFoveate = 0.36;
+      spark.behindFoveate = 0.22;
       setSplatsMaxSh(p.maxSh);
+      try { renderer.xr.setFoveation(p.foveation); } catch {}
     }
 
     function applyDesktopSettings() {
-      spark.preUpdate = false;
+      spark.preUpdate = true; // Zero 1-frame orbit latency on Desktop
       spark.sortRadial = true;
-      const totalSplats = getTotalSplatCount();
-      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 2_000_000) ? 1_650_000 : undefined;
-      spark.lodRenderScale = 0.88;
-      spark.maxStdDev = Math.sqrt(5.2);
+      spark.minSortIntervalMs = 0;
+      spark.lodSplatCount = splatBudget;
+      spark.lodRenderScale = 0.70;
+      spark.maxStdDev = Math.sqrt(6.5);
       spark.maxPixelRadius = 148;
-      spark.minAlpha = 2.0 / 255;
-      spark.clipXY = 1.28;
-      spark.focalAdjustment = 1.35;
+      spark.minAlpha = 1.0 / 255;
+      spark.clipXY = 1.45;
+      spark.focalAdjustment = 1.62;
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.06;
-      spark.coneFov0 = 105;
-      spark.coneFov = 165;
-      spark.coneFoveate = 0.90;
-      spark.behindFoveate = 0.45;
-      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 2_000_000) ? 8 : 0;
+      spark.blurAmount = 0.14;
+      spark.coneFov0 = 96;
+      spark.coneFov = 152;
+      spark.coneFoveate = 0.88;
+      spark.outsideFoveate = 0.40;
+      spark.behindFoveate = 0.28;
       setSplatsMaxSh(null);
     }
+    applyDesktopSettings();
+
+    splatResSlider.oninput = () => {
+      splatBudget = THREE.MathUtils.clamp(parseInt(splatResSlider.value, 10) || 400_000, 350_000, 500_000);
+      updateSplatBudgetUI();
+      spark.lodSplatCount = splatBudget;
+    };
 
     vrPreset.onchange = () => {
       if (renderer.xr.isPresenting) applyVRSettings();
     };
 
-    renderer.xr.addEventListener('sessionstart', () => {
-      const session = renderer.xr.getSession();
-      try { renderer.xr.setFoveation(0); } catch {}
-      gizmoHelper.visible = false;
-      applyVRSettings();
+    // ------------------------------------------------------------------
+    // Seamless VR <-> AR Session Management & State Preservation
+    // ------------------------------------------------------------------
+    let activeXRMode = null; // 'immersive-vr' | 'immersive-ar' | null
+    let xrModeSwitching = false;
+    let preservedRigPose = null;
+    let lastXRSwitchTime = 0;
 
-      const spanZ = Math.max(2.0, sceneBounds.max.z - sceneBounds.min.z);
-      xrRig.position.set(0, 0, Math.min(2.8, Math.max(1.2, spanZ * 0.26)));
-      xrRig.rotation.set(0, 0, 0);
+    const vrSupportedPromise = navigator.xr
+      ? navigator.xr.isSessionSupported('immersive-vr').catch(() => false)
+      : Promise.resolve(false);
+    const arSupportedPromise = navigator.xr
+      ? navigator.xr.isSessionSupported('immersive-ar').catch(() => false)
+      : Promise.resolve(false);
 
-      if (session?.environmentBlendMode && session.environmentBlendMode !== 'opaque') {
+    let vrSupported = false;
+    let arSupported = false;
+
+    vrSupportedPromise.then((ok) => {
+      vrSupported = !!ok;
+      vrBtn.disabled = !vrSupported;
+      vrBtn.title = vrSupported ? 'Enter / Switch to VR' : 'VR not supported';
+    });
+    arSupportedPromise.then((ok) => {
+      arSupported = !!ok;
+      arBtn.disabled = !arSupported;
+      arBtn.title = arSupported ? 'Enter / Switch to AR Passthrough' : 'AR not supported';
+    });
+
+    function updateXRModeButtons() {
+      vrBtn.classList.toggle('active-green', activeXRMode === 'immersive-vr');
+      arBtn.classList.toggle('active-green', activeXRMode === 'immersive-ar');
+    }
+
+    function applyXRBlendState(session) {
+      const isAR = activeXRMode === 'immersive-ar' ||
+        (session?.environmentBlendMode && session.environmentBlendMode !== 'opaque');
+      if (isAR) {
         scene.background = null;
         renderer.setClearAlpha(0);
+      } else {
+        scene.background = bgColor;
+        renderer.setClearAlpha(1);
       }
+    }
+
+    renderer.xr.addEventListener('sessionstart', () => {
+      const session = renderer.xr.getSession();
+      gizmoHelper.visible = false;
+      camera.near = 0.05;
+      camera.far = 600;
+      camera.updateProjectionMatrix();
+      applyVRSettings();
+
+      if (preservedRigPose) {
+        xrRig.position.copy(preservedRigPose.pos);
+        xrRig.rotation.copy(preservedRigPose.rot);
+        preservedRigPose = null;
+      } else {
+        const spanZ = Math.max(2.0, sceneBounds.max.z - sceneBounds.min.z);
+        xrRig.position.set(0, 0, Math.min(2.8, Math.max(1.2, spanZ * 0.26)));
+        xrRig.rotation.set(0, 0, 0);
+      }
+      xrRig.updateMatrixWorld(true);
+
+      applyXRBlendState(session);
+      updateXRModeButtons();
       vrToolbar.onSessionStart();
       handsSystem.onSessionStart();
     });
 
     renderer.xr.addEventListener('sessionend', () => {
-      scene.background = bgColor;
-      renderer.setClearAlpha(1);
-      xrRig.position.set(0, 0, 0);
-      xrRig.rotation.set(0, 0, 0);
-      if (selectedItem && gizmoMode !== 'off') gizmoHelper.visible = true;
-      applyDesktopSettings();
-      applyDPR();
-      visuals?.setSize();
       vrToolbar.onSessionEnd();
       handsSystem.onSessionEnd();
-    });
 
-    if (navigator.xr) {
-      navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
-        vrBtn.disabled = !ok;
-        vrBtn.title = ok ? 'Enter VR' : 'VR not supported';
-      }).catch(() => {});
-      navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
-        arBtn.disabled = !ok;
-        arBtn.title = ok ? 'Enter AR Passthrough' : 'AR not supported';
-      }).catch(() => {});
-    }
+      if (!xrModeSwitching) {
+        activeXRMode = null;
+        preservedRigPose = null;
+        scene.background = bgColor;
+        renderer.setClearAlpha(1);
+        xrRig.position.set(0, 0, 0);
+        xrRig.rotation.set(0, 0, 0);
+        camera.near = 0.05;
+        camera.far = 800;
+        camera.updateProjectionMatrix();
+        if (selectedItem && gizmoMode !== 'off') gizmoHelper.visible = true;
+        applyDesktopSettings();
+        applyDPR();
+        visuals?.setSize();
+      }
+      updateXRModeButtons();
+    });
 
     async function startXR(mode) {
       ensureAudioContext();
       const existing = renderer.xr.getSession();
       if (existing) {
+        if (activeXRMode && activeXRMode !== mode) {
+          return switchXRMode(mode, 'button');
+        }
         await existing.end();
         return;
       }
       try {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        // Respect selected preset scale instead of forcing 1.5x (cuts Quest GPU load cleanly)
         try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
+        activeXRMode = mode;
         const session = await navigator.xr.requestSession(mode, {
           optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
         });
         await renderer.xr.setSession(session);
       } catch (err) {
+        activeXRMode = null;
+        updateXRModeButtons();
         console.error(err);
         showToast(`WebXR failed: ${err.message}`, true);
+      }
+    }
+
+    async function switchXRMode(requestedMode = null, trigger = 'gesture') {
+      if (xrModeSwitching) return;
+      const now = performance.now();
+      if (now - lastXRSwitchTime < 1400) return;
+      lastXRSwitchTime = now;
+
+      const existing = renderer.xr.getSession();
+      if (!existing) {
+        const fallback = requestedMode || (vrSupported ? 'immersive-vr' : 'immersive-ar');
+        return startXR(fallback);
+      }
+
+      const targetMode = requestedMode || (activeXRMode === 'immersive-ar' ? 'immersive-vr' : 'immersive-ar');
+      if (targetMode === activeXRMode) return;
+
+      const supported = targetMode === 'immersive-ar' ? arSupported : vrSupported;
+      if (!supported) {
+        showToast(`${targetMode === 'immersive-ar' ? 'AR Passthrough' : 'VR'} is not supported on this device.`, true);
+        return;
+      }
+
+      xrModeSwitching = true;
+      preservedRigPose = {
+        pos: xrRig.position.clone(),
+        rot: xrRig.rotation.clone()
+      };
+
+      try {
+        await existing.end();
+        await new Promise((r) => setTimeout(r, 70));
+
+        const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
+        try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
+        activeXRMode = targetMode;
+
+        const nextSession = await navigator.xr.requestSession(targetMode, {
+          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
+        });
+        await renderer.xr.setSession(nextSession);
+        showToast(`Switched to ${targetMode === 'immersive-ar' ? 'AR Passthrough' : 'VR'} (${trigger})`);
+      } catch (err) {
+        console.error('XR mode switch error:', err);
+        preservedRigPose = null;
+        activeXRMode = null;
+        scene.background = bgColor;
+        renderer.setClearAlpha(1);
+        xrRig.position.set(0, 0, 0);
+        xrRig.rotation.set(0, 0, 0);
+        applyDesktopSettings();
+        applyDPR();
+        visuals?.setSize();
+        updateXRModeButtons();
+        showToast(`Mode switch failed: ${err.message}`, true);
+      } finally {
+        xrModeSwitching = false;
       }
     }
 
@@ -991,10 +1118,11 @@
     function applyExposure() {
       const exp = parseFloat(expSlider.value);
       expVal.textContent = exp.toFixed(2);
-      hemiLight.intensity = 0.32 * exp;
-      dirLight.intensity = 0.78 * exp;
-      rimLight.intensity = 0.26 * exp;
-      scene.environmentIntensity = 0.30 * exp;
+      hemiLight.intensity = 0.38 * exp;
+      dirLight.intensity = 0.90 * exp;
+      rimLight.intensity = 0.24 * exp;
+      scene.environmentIntensity = 0.36 * exp;
+      renderer.toneMappingExposure = THREE.MathUtils.clamp(0.85 + exp * 0.15, 0.5, 1.4);
       contentRoot.traverse((node) => {
         if (node instanceof SplatMesh && node.recolor) {
           node.recolor.setScalar(exp);
@@ -1014,10 +1142,11 @@
       visuals.setEnabled(on);
       realismBtn.textContent = `Realism: ${on ? 'ON' : 'OFF'}`;
       realismBtn.classList.toggle('active', on);
+      if (renderer.xr.isPresenting) applyXRBlendState(renderer.xr.getSession());
     };
 
     // ------------------------------------------------------------------
-    // Zero-Allocation Profiler & Auto-Performance Governor
+    // Zero-Allocation Profiler & Non-Destructive Auto-Performance Governor
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
     let perfTier = 0;
@@ -1066,7 +1195,7 @@
       lastAvgMs = sum / PERF_WINDOW;
 
       const inXR = renderer.xr.isPresenting;
-      const badThreshold = inXR ? 17.0 : 28.0;
+      const badThreshold = inXR ? 16.8 : 28.0;
       const goodThreshold = inXR ? 12.2 : 18.0;
 
       let next = perfTier;
@@ -1081,6 +1210,7 @@
       }
     }
 
+    // Gently trims peripheral/behind-head overdraw & hardware foveation without throttling sort order or central sharpness
     function applyPerfTier(tier) {
       const inXR = renderer.xr.isPresenting;
       perfDot.style.background = tier === 0 ? 'var(--good)' : tier === 1 ? 'var(--warn)' : 'var(--err)';
@@ -1088,23 +1218,26 @@
         applyVRSettings();
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
         if (tier === 1) {
-          spark.behindFoveate = Math.min(p.behindFoveate, 0.22);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 14);
-          setSplatsMaxSh(0);
-        } else if (tier === 2) {
+          spark.outsideFoveate = 0.28;
           spark.behindFoveate = 0.14;
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 18);
+          spark.maxPixelRadius = 112;
+          try { renderer.xr.setFoveation(Math.min(1.0, p.foveation + 0.18)); } catch {}
+        } else if (tier === 2) {
+          spark.outsideFoveate = 0.22;
+          spark.behindFoveate = 0.10;
+          spark.maxPixelRadius = 96;
           setSplatsMaxSh(0);
+          try { renderer.xr.setFoveation(Math.min(1.0, p.foveation + 0.30)); } catch {}
         }
       } else {
         if (tier === 0) {
           applyDesktopSettings();
         } else if (tier === 1) {
-          spark.lodSplatCount = 1_350_000;
-          spark.minSortIntervalMs = 10;
+          spark.outsideFoveate = 0.30;
+          spark.behindFoveate = 0.18;
         } else {
-          spark.lodSplatCount = 950_000;
-          spark.minSortIntervalMs = 16;
+          spark.outsideFoveate = 0.22;
+          spark.behindFoveate = 0.12;
           setSplatsMaxSh(0);
         }
       }
@@ -1112,7 +1245,9 @@
 
     window.getPerfBenchmark = () => ({
       xrPresenting: renderer.xr.isPresenting,
+      xrMode: activeXRMode,
       perfTier,
+      splatBudget,
       avgFrameMs: Number(lastAvgMs.toFixed(2)),
       p95FrameMs: Number(lastP95Ms.toFixed(2)),
       estFps: lastAvgMs > 0 ? Math.round(1000 / lastAvgMs) : 0,
@@ -1867,7 +2002,8 @@
       getContentRoot: () => contentRoot,
       getSelected: () => selectedItem,
       onToast: showToast,
-      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(true, false)
+      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(true, false),
+      onToggleXRMode: (reason) => switchXRMode(null, reason)
     });
 
     vrArmsBtn.onclick = () => vrArmsInput.click();
@@ -2045,8 +2181,8 @@
 
       controls.target.copy(center);
       camera.position.copy(center).add(new THREE.Vector3(0, size.y * 0.15, dist));
-      camera.near = Math.max(0.02, dist * 0.0015);
-      camera.far = Math.max(5000, dist * 50);
+      camera.near = Math.max(0.04, dist * 0.002);
+      camera.far = Math.max(800, dist * 40);
       camera.updateProjectionMatrix();
       controls.update();
     }
@@ -2693,7 +2829,7 @@
             const hasColors = geo.hasAttribute('color');
             if (geo.index) {
               if (!geo.hasAttribute('normal')) geo.computeVertexNormals();
-              rawObj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: hasColors, roughness: 0.75, metalness: 0.1 }));
+              rawObj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: hasColors, roughness: 0.72, metalness: 0.08 }));
             } else {
               rawObj = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.02, vertexColors: hasColors }));
             }
@@ -2903,6 +3039,7 @@
       getItemWorldBox,
       getSceneBounds: () => sceneBounds,
       syncInspectorInputs,
+      onToggleXRMode: (reason) => switchXRMode(null, reason),
       exitVR: async () => {
         const s = renderer.xr.getSession();
         if (s) await s.end();
@@ -3126,6 +3263,9 @@
       visuals.setSize();
     });
 
+    // Warm up IBL environment once so any GLB/VR hand materials have natural ambient reflections
+    ensureEnvironmentForMesh();
+
     // Render Loop
     const moveVec = new THREE.Vector3();
     const forward = new THREE.Vector3();
@@ -3143,19 +3283,24 @@
       updateAutoPerformance(rawDtMs, now);
 
       if (inXR) {
+        // 1) Run toolbar / stick locomotion FIRST so xrRig transforms are current for this frame
+        vrToolbar.update(dt, xrFrame);
+        xrRig.updateMatrixWorld(true);
+
+        // 2) Refresh exact XR viewer head pose AFTER locomotion update
         const refSpace = renderer.xr.getReferenceSpace();
         if (xrFrame && refSpace) {
           try {
             const vp = xrFrame.getViewerPose(refSpace);
             if (vp && vp.transform) {
-              xrRig.updateMatrixWorld(true);
               _xrHeadMat.fromArray(vp.transform.matrix).premultiply(xrRig.matrixWorld);
               xrHeadWorldPos.setFromMatrixPosition(_xrHeadMat);
             }
           } catch {}
         }
+
+        // 3) Update hands, object grabbing, & VR/AR switch triggers with zero rig-lag
         handsSystem.update(dt, xrFrame);
-        vrToolbar.update(dt, xrFrame);
       } else {
         if (keys.size > 0) {
           const speed = (keys.has('shift') ? 6 : 2) * dt;
@@ -3179,7 +3324,7 @@
         controls.update();
       }
 
-      // 1) Advance animations + Audio
+      // 4) Advance animations + Audio
       let selectedSpeechEnergy = 0;
       for (let i = 0; i < sceneItems.length; i++) {
         const item = sceneItems[i];
@@ -3241,7 +3386,7 @@
         }
       }
 
-      // 2) Step Rigid-Body Objects + IK, LookAt & Lip-Sync
+      // 5) Step Rigid-Body Objects + IK, LookAt & Lip-Sync
       handsSystem.stepObjectPhysics(dt);
       ikManager.update(dt);
 

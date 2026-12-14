@@ -530,6 +530,13 @@ export function createIKManager(ctx) {
 
       handTouchTimer: { left: 0, right: 0 },
       kneeTouchTimer: { left: 0, right: 0 },
+      // Anchored touch targets: where a limb first made contact + clamped drift
+      touchAnchor: {
+        leftArm: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false },
+        rightArm: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false },
+        leftLeg: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false },
+        rightLeg: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false }
+      },
 
       blinkTimer: 1.5 + Math.random() * 2.5,
       blinkAmount: 0,
@@ -1320,37 +1327,61 @@ export function createIKManager(ctx) {
 
   const _pushVec = new THREE.Vector3();
 
+  // Drives an arm/leg touch target without feedback. The previous version re-read
+  // the solved bone position every frame and kept adding the hand's motion, so the
+  // target compounded each frame (the "slip" and "twist"). Here the target is
+  // anchored where contact began, follows the hand's motion, is clamped to a
+  // small reach around the anchor, and only the contact normal push is per-frame.
+  const _touchDesired = new THREE.Vector3();
+  const _touchNormal = new THREE.Vector3();
+  function driveTouchTarget(ik, slot, handle, boneWorldPos, trackDelta, normalPush, maxOffset, freshTouch) {
+    const st = ik.touchAnchor[slot];
+    if (freshTouch || !st.live) {
+      st.anchor.copy(boneWorldPos);
+      st.offset.set(0, 0, 0);
+      st.live = true;
+    }
+    st.offset.add(trackDelta);
+    if (st.offset.lengthSq() > maxOffset * maxOffset) st.offset.setLength(maxOffset);
+    _touchDesired.copy(st.anchor).add(st.offset).add(normalPush);
+    handle.target.lerp(_touchDesired, 0.58);
+  }
+
   function collideVRHandWithCharacter(item, part, contactPt, handVel, handDelta, dt, contactNormal = null, pen = 0.015) {
     const ik = item?.ik;
     if (!ik) return;
     const scale = Math.max(0.1, item.object.scale.x);
     const speed = handVel.length();
 
+    // Per-frame push along the surface normal (non-accumulating)
     if (contactNormal) {
-      _pushVec.copy(contactNormal).negate().multiplyScalar(Math.max(0.010, pen * 1.40)).addScaledVector(handDelta, 1.35);
+      _touchNormal.copy(contactNormal).negate().multiplyScalar(Math.max(0.010, pen * 1.40));
+    } else {
+      _touchNormal.set(0, 0, 0);
+    }
+
+    // Head/torso keep their spring-based response using the combined push vector
+    if (contactNormal) {
+      _pushVec.copy(_touchNormal).addScaledVector(handDelta, 1.35);
     } else {
       _pushVec.copy(handDelta).multiplyScalar(1.5);
     }
 
     if (part === 'leftArm' && ik.handles.leftHand && !ik.handles.leftHand.grabbed) {
       ik.rig.map.leftHand?.getWorldPosition(_pt);
-      if (ik.handTouchTimer.left <= 0) ik.handles.leftHand.target.copy(_pt);
-      ik.handles.leftHand.target.lerp(_pt.add(_pushVec), 0.58);
+      driveTouchTarget(ik, 'leftArm', ik.handles.leftHand, _pt, handDelta, _touchNormal, 0.14 * scale, ik.handTouchTimer.left <= 0);
       ik.handTouchTimer.left = 0.24;
     } else if (part === 'rightArm' && ik.handles.rightHand && !ik.handles.rightHand.grabbed) {
       ik.rig.map.rightHand?.getWorldPosition(_pt);
-      if (ik.handTouchTimer.right <= 0) ik.handles.rightHand.target.copy(_pt);
-      ik.handles.rightHand.target.lerp(_pt.add(_pushVec), 0.58);
+      driveTouchTarget(ik, 'rightArm', ik.handles.rightHand, _pt, handDelta, _touchNormal, 0.14 * scale, ik.handTouchTimer.right <= 0);
       ik.handTouchTimer.right = 0.24;
     } else if (part === 'leftLeg' && ik.handles.leftKnee && !ik.handles.leftKnee.grabbed) {
       ik.rig.map.leftCalf?.getWorldPosition(_pt);
-      if (ik.kneeTouchTimer.left <= 0) ik.handles.leftKnee.target.copy(_pt);
-      ik.handles.leftKnee.target.lerp(_pt.add(_pushVec), 0.45);
+      driveTouchTarget(ik, 'leftLeg', ik.handles.leftKnee, _pt, handDelta, _touchNormal, 0.11 * scale, ik.kneeTouchTimer.left <= 0);
       ik.kneeTouchTimer.left = 0.22;
     } else if (part === 'rightLeg' && ik.handles.rightKnee && !ik.handles.rightKnee.grabbed) {
       ik.rig.map.rightCalf?.getWorldPosition(_pt);
-      if (ik.kneeTouchTimer.right <= 0) ik.handles.rightKnee.target.copy(_pt);
-      ik.handles.rightKnee.target.lerp(_pt.add(_pushVec), 0.45);
+      driveTouchTarget(ik, 'rightLeg', ik.handles.rightKnee, _pt, handDelta, _touchNormal, 0.11 * scale, ik.kneeTouchTimer.right <= 0);
       ik.kneeTouchTimer.right = 0.22;
     } else if (part === 'head') {
       // ONLY head+neck spring responds on gentle head pokes/pats!

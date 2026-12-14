@@ -399,6 +399,20 @@
       padding: 4px 9px;
       pointer-events: auto;
     }
+    /* GitHub Assets modal */
+    .gh-modal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(2, 3, 6, 0.6); }
+    .gh-modal.open { display: flex; }
+    .gh-card { width: min(540px, 100%); max-height: 80vh; display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); }
+    .gh-head { display: flex; align-items: center; justify-content: space-between; }
+    .gh-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
+    .gh-repo-row { display: flex; gap: 8px; }
+    .gh-repo-row input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255, 255, 255, 0.05); color: var(--text); }
+    .gh-status { color: var(--muted); font-size: 13px; }
+    .gh-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }
+    .gh-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); }
+    .gh-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .gh-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+
     #toast {
       position: fixed;
       bottom: 46px;
@@ -449,6 +463,7 @@
       <button id="appendBtn" title="When ON, dropped files are added to the current scene">Append: OFF</button>
       <input id="urlInput" type="text" placeholder="Paste scene URL..." />
       <button id="loadUrlBtn">Load</button>
+      <button id="ghAssetsBtn" title="Browse a GitHub repository and spawn its scenes & characters">GitHub Assets</button>
     </div>
 
     <div class="bar">
@@ -582,6 +597,21 @@
   <div id="footer">
     <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
+  </div>
+
+  <div id="ghModal" class="gh-modal" role="dialog" aria-modal="true" aria-labelledby="ghTitle">
+    <div class="gh-card">
+      <div class="gh-head">
+        <h3 id="ghTitle">GitHub Assets</h3>
+        <button id="ghCloseBtn" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="gh-repo-row">
+        <input id="ghRepoInput" type="text" placeholder="owner/repo or GitHub URL" spellcheck="false" autocomplete="off" />
+        <button id="ghFetchBtn" class="primary">Fetch</button>
+      </div>
+      <div id="ghStatus" class="gh-status">Put scenes in scenes/ and characters in characters/.</div>
+      <div id="ghList" class="gh-list"></div>
+    </div>
   </div>
 
   <div id="toast"></div>
@@ -1406,6 +1436,7 @@
         freqData: null,
         timeData: null,
         isPlaying: false,
+        finished: false,
         userPaused: false,
         muted: false,
         playRate: 1.0,
@@ -1442,7 +1473,12 @@
       const el = new Audio();
       el.src = url;
       el.crossOrigin = 'anonymous';
-      el.loop = true;
+      el.loop = false;
+      el.onended = () => {
+        entry.isPlaying = false;
+        entry.finished = true;
+        entry.pausedOffset = 0;
+      };
       entry.audioEl = el;
       entry.url = url;
       entry.isObjectUrl = fileOrUrl instanceof File;
@@ -1477,7 +1513,10 @@
         if (Number.isFinite(offsetSec) && entry.audioEl.duration > 0) {
           entry.audioEl.currentTime = offsetSec % entry.audioEl.duration;
         }
-        entry.audioEl.playbackRate = THREE.MathUtils.clamp(rate, 0.25, 4.0);
+        const elRate = THREE.MathUtils.clamp(rate, 0.25, 4.0);
+        entry.audioEl.playbackRate = elRate;
+        entry.playRate = elRate;
+        entry.finished = false;
         entry.audioEl.play().catch(() => {});
         entry.isPlaying = true;
         return;
@@ -1494,11 +1533,19 @@
 
       const src = audioCtx.createBufferSource();
       src.buffer = entry.buffer;
-      src.loop = true;
+      src.loop = false;
       src.playbackRate.value = safeRate;
       src.connect(entry.analyser);
+      src.onended = () => {
+        if (entry.sourceNode !== src) return; // stopped or replaced on purpose
+        entry.sourceNode = null;
+        entry.isPlaying = false;
+        entry.finished = true;
+        entry.pausedOffset = 0;
+      };
       src.start(0, safeOffset);
 
+      entry.finished = false;
       entry.sourceNode = src;
       entry.startCtxTime = audioCtx.currentTime;
       entry.offsetAtStart = safeOffset;
@@ -1587,7 +1634,7 @@
       if (restartFromZero) {
         activeAudio.pausedOffset = 0;
         startAudioAtOffset(activeAudio, 0, scale);
-      } else if (!activeAudio.isPlaying) {
+      } else if (!activeAudio.isPlaying && !activeAudio.finished) {
         startAudioAtOffset(activeAudio, activeAudio.pausedOffset || 0, scale);
       } else if (Math.abs(activeAudio.playRate - scale) > 0.01) {
         setAudioRateSmoothly(activeAudio, scale);
@@ -1693,6 +1740,10 @@
         pauseAudioEntry(a);
       } else {
         a.userPaused = false;
+        if (a.finished) {
+          a.finished = false;
+          a.pausedOffset = 0;
+        }
         syncItemAudioPlayback(selectedItem, false);
       }
       renderInspector();
@@ -2765,6 +2816,151 @@
       appendBtn.textContent = `Append: ${appendMode ? 'ON' : 'OFF'}`;
       appendBtn.classList.toggle('active', appendMode);
     };
+
+    // ------------------------------------------------------------------
+    // GitHub Assets: browse a repository and spawn scenes / characters
+    // Repo layout (folders optional; loose files in the root are also listed):
+    //   scenes/      .spz .ply .splat .ksplat .sog .rad .glb .gltf
+    //   characters/  .vsplat .glb .gltf
+    // Uses the public GitHub contents API (60 requests/hour when unauthenticated).
+    // Set GH_DEFAULT_REPO to avoid typing the repo each time.
+    // ------------------------------------------------------------------
+    const GH_DEFAULT_REPO = '';   // e.g. 'your-name/your-assets'
+    const GH_DEFAULT_BRANCH = 'main';
+    const GH_ASSET_EXT = new Set(['spz', 'ply', 'splat', 'ksplat', 'sog', 'rad', 'glb', 'gltf', 'vsplat']);
+
+    const ghModal = document.getElementById('ghModal');
+    const ghAssetsBtn = document.getElementById('ghAssetsBtn');
+    const ghCloseBtn = document.getElementById('ghCloseBtn');
+    const ghRepoInput = document.getElementById('ghRepoInput');
+    const ghFetchBtn = document.getElementById('ghFetchBtn');
+    const ghStatusEl = document.getElementById('ghStatus');
+    const ghListEl = document.getElementById('ghList');
+
+    function parseGitHubRepo(raw) {
+      const s = (raw || '').trim().replace(/\.git$/i, '');
+      let m = s.match(/github\.com\/([^/\s]+)\/([^/\s#?]+)(?:\/tree\/([^/\s?#]+))?/i);
+      if (m) return { owner: m[1], repo: m[2], branch: m[3] || GH_DEFAULT_BRANCH };
+      m = s.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+      if (m) return { owner: m[1], repo: m[2], branch: GH_DEFAULT_BRANCH };
+      return null;
+    }
+
+    async function ghListDir(owner, repo, branch, dir) {
+      const encDir = dir ? '/' + dir.split('/').map(encodeURIComponent).join('/') : '';
+      const url = `https://api.github.com/repos/${owner}/${repo}/contents${encDir}?ref=${encodeURIComponent(branch)}`;
+      const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
+      if (res.status === 404) throw new Error(`Not found: ${owner}/${repo} on "${branch}". Check the name and branch, and that the repo is public.`);
+      if (res.status === 403) throw new Error('GitHub rate limit reached. Wait a few minutes and try again.');
+      if (!res.ok) throw new Error(`GitHub returned ${res.status}.`);
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    }
+
+    async function fetchGitHubAssets(owner, repo, branch) {
+      const root = await ghListDir(owner, repo, branch, '');
+      const assets = [];
+      const addFile = (f, kindOverride) => {
+        if (f.type !== 'file' || !f.download_url) return;
+        const ext = f.name.split('.').pop().toLowerCase();
+        if (!GH_ASSET_EXT.has(ext)) return;
+        const kind = kindOverride || (ext === 'vsplat' ? 'character' : 'scene');
+        assets.push({ name: f.name, url: f.download_url, kind });
+      };
+      root.forEach((f) => addFile(f));
+      for (const dir of root.filter((f) => f.type === 'dir')) {
+        const lower = dir.name.toLowerCase();
+        if (lower !== 'scenes' && lower !== 'characters') continue;
+        const kind = lower === 'characters' ? 'character' : 'scene';
+        const children = await ghListDir(owner, repo, branch, dir.path);
+        children.forEach((f) => addFile(f, kind));
+      }
+      return assets;
+    }
+
+    async function spawnGitHubAsset(asset) {
+      closeGhModal();
+      loadTimeEl.textContent = `Fetching ${asset.name} from GitHub...`;
+      try {
+        // Always adds to the scene; use Clear first to start fresh
+        await loadSingleSource(asset.url, asset.name, true);
+        const item = [...sceneItems].reverse().find((x) => x.name === asset.name);
+        if (item) {
+          if (asset.kind === 'character' && item.classification !== 'character') {
+            setItemClassification(item, 'character');
+          }
+          selectItem(item);
+        }
+        showToast(`Spawned ${asset.name}`);
+      } catch (err) {
+        console.error(err);
+        showToast(`Failed ${asset.name}: ${err.message}`, true);
+        loadTimeEl.textContent = 'Error';
+      }
+    }
+
+    function renderGhList(assets) {
+      ghListEl.innerHTML = '';
+      for (const asset of assets) {
+        const row = document.createElement('div');
+        row.className = 'gh-row';
+
+        const name = document.createElement('span');
+        name.className = 'gh-row-name';
+        name.textContent = asset.name;
+        name.title = asset.name;
+
+        const tag = document.createElement('span');
+        tag.className = 'gh-tag';
+        tag.textContent = asset.kind;
+
+        const spawn = document.createElement('button');
+        spawn.className = 'primary';
+        spawn.textContent = 'Spawn';
+        spawn.onclick = () => spawnGitHubAsset(asset);
+
+        row.append(name, tag, spawn);
+        ghListEl.appendChild(row);
+      }
+    }
+
+    async function refreshGitHubAssets() {
+      const parsed = parseGitHubRepo(ghRepoInput.value || GH_DEFAULT_REPO);
+      ghListEl.innerHTML = '';
+      if (!parsed) {
+        ghStatusEl.textContent = 'Enter owner/repo or a GitHub repository URL.';
+        return;
+      }
+      ghStatusEl.textContent = `Loading ${parsed.owner}/${parsed.repo}...`;
+      ghFetchBtn.disabled = true;
+      try {
+        const assets = await fetchGitHubAssets(parsed.owner, parsed.repo, parsed.branch);
+        ghStatusEl.textContent = assets.length
+          ? `${assets.length} asset${assets.length === 1 ? '' : 's'} in ${parsed.owner}/${parsed.repo} (${parsed.branch})`
+          : `No scenes or characters found in ${parsed.owner}/${parsed.repo}.`;
+        renderGhList(assets);
+      } catch (err) {
+        ghStatusEl.textContent = err.message;
+      } finally {
+        ghFetchBtn.disabled = false;
+      }
+    }
+
+    function openGhModal() {
+      ghModal.classList.add('open');
+      if (!ghRepoInput.value && GH_DEFAULT_REPO) ghRepoInput.value = GH_DEFAULT_REPO;
+      ghRepoInput.focus();
+    }
+    function closeGhModal() { ghModal.classList.remove('open'); }
+
+    ghAssetsBtn.onclick = openGhModal;
+    ghCloseBtn.onclick = closeGhModal;
+    ghFetchBtn.onclick = refreshGitHubAssets;
+    ghModal.addEventListener('click', (e) => { if (e.target === ghModal) closeGhModal(); });
+    ghRepoInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') refreshGitHubAssets();
+      if (e.key === 'Escape') closeGhModal();
+    });
 
     loadUrlBtn.onclick = () => handleUrl(urlInput.value);
     urlInput.addEventListener('keydown', (e) => {

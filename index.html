@@ -44,7 +44,7 @@
       position: fixed;
       top: 10px;
       left: 10px;
-      right: 10px;
+      right: 94px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -56,6 +56,13 @@
     }
     #hud.hidden, #scenePanel.hidden { opacity: 0; pointer-events: none !important; }
     #hud.hidden *, #scenePanel.hidden * { pointer-events: none !important; }
+
+    #hudToggleBtn {
+      position: fixed;
+      top: 10px;
+      right: 10px;
+      z-index: 20;
+    }
 
     .bar {
       display: flex;
@@ -421,6 +428,7 @@
 </head>
 <body>
   <canvas id="canvas"></canvas>
+  <button id="hudToggleBtn" type="button" aria-controls="hud scenePanel" aria-expanded="true" title="Hide toolbar and scene panel (H)">Hide UI</button>
 
   <input id="fileInput" type="file" multiple accept=".spz,.ply,.glb,.gltf,.vsplat,.splat,.ksplat,.sog,.rad,.fbx,.mp3,.wav,.ogg,.m4a" hidden />
   <input id="viggleAnimInput" type="file" accept=".glb,.gltf" hidden />
@@ -591,6 +599,7 @@
     const dropzone = document.getElementById('dropzone');
     const hud = document.getElementById('hud');
     const scenePanel = document.getElementById('scenePanel');
+    const hudToggleBtn = document.getElementById('hudToggleBtn');
     const objListEl = document.getElementById('objList');
     const inspectorEl = document.getElementById('inspector');
     const selTitleEl = document.getElementById('selTitle');
@@ -2677,6 +2686,15 @@
     };
 
     loadUrlBtn.onclick = () => handleUrl(urlInput.value);
+    function setUIHidden(hidden) {
+      hud.classList.toggle('hidden', hidden);
+      scenePanel.classList.toggle('hidden', hidden);
+      hudToggleBtn.textContent = hidden ? 'Show UI' : 'Hide UI';
+      hudToggleBtn.title = hidden ? 'Show toolbar and scene panel (H)' : 'Hide toolbar and scene panel (H)';
+      hudToggleBtn.setAttribute('aria-expanded', String(!hidden));
+    }
+    hudToggleBtn.onclick = () => setUIHidden(!hud.classList.contains('hidden'));
+
     urlInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') handleUrl(urlInput.value);
     });
@@ -2722,8 +2740,7 @@
       if (k === 'f') frameObject(contentRoot);
       if (k === 'x') flipBtn.click();
       if (k === 'h') {
-        hud.classList.toggle('hidden');
-        scenePanel.classList.toggle('hidden');
+        setUIHidden(!hud.classList.contains('hidden'));
       }
       if (k === 'g') setGizmoMode('translate');
       if (k === 't') setGizmoMode('rotate');

@@ -44,7 +44,7 @@
       position: fixed;
       top: 10px;
       left: 10px;
-      right: 94px;
+      right: 10px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -56,13 +56,6 @@
     }
     #hud.hidden, #scenePanel.hidden { opacity: 0; pointer-events: none !important; }
     #hud.hidden *, #scenePanel.hidden * { pointer-events: none !important; }
-
-    #hudToggleBtn {
-      position: fixed;
-      top: 10px;
-      right: 10px;
-      z-index: 20;
-    }
 
     .bar {
       display: flex;
@@ -428,7 +421,6 @@
 </head>
 <body>
   <canvas id="canvas"></canvas>
-  <button id="hudToggleBtn" type="button" aria-controls="hud scenePanel" aria-expanded="true" title="Hide toolbar and scene panel (H)">Hide UI</button>
 
   <input id="fileInput" type="file" multiple accept=".spz,.ply,.glb,.gltf,.vsplat,.splat,.ksplat,.sog,.rad,.fbx,.mp3,.wav,.ogg,.m4a" hidden />
   <input id="viggleAnimInput" type="file" accept=".glb,.gltf" hidden />
@@ -439,6 +431,7 @@
   <div id="hud">
     <div class="bar">
       <button id="openBtn" class="primary">Open</button>
+      <button id="scenePanelToggleBtn" type="button" aria-controls="scenePanel" aria-expanded="true" title="Hide object and scene panel (H)">Hide Objects</button>
       <button id="addBtn" title="Add another splat, GLB, or VSPLAT into the scene">+ Add</button>
       <button id="appendBtn" title="When ON, dropped files are added to the current scene">Append: OFF</button>
       <input id="urlInput" type="text" placeholder="Paste scene URL..." />
@@ -568,7 +561,7 @@
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), 1-Ctrl Ready, 2-Pinch Walk/Resize &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), 1-Ctrl Ready, 2-Pinch Walk/Resize &nbsp;|&nbsp; H: Object Panel</div>
     <div class="pill" id="loadTime">Ready</div>
   </div>
 
@@ -597,9 +590,8 @@
     const animAudioInput = document.getElementById('animAudioInput');
     const vrArmsInput = document.getElementById('vrArmsInput');
     const dropzone = document.getElementById('dropzone');
-    const hud = document.getElementById('hud');
     const scenePanel = document.getElementById('scenePanel');
-    const hudToggleBtn = document.getElementById('hudToggleBtn');
+    const scenePanelToggleBtn = document.getElementById('scenePanelToggleBtn');
     const objListEl = document.getElementById('objList');
     const inspectorEl = document.getElementById('inspector');
     const selTitleEl = document.getElementById('selTitle');
@@ -2686,14 +2678,13 @@
     };
 
     loadUrlBtn.onclick = () => handleUrl(urlInput.value);
-    function setUIHidden(hidden) {
-      hud.classList.toggle('hidden', hidden);
+    function setScenePanelHidden(hidden) {
       scenePanel.classList.toggle('hidden', hidden);
-      hudToggleBtn.textContent = hidden ? 'Show UI' : 'Hide UI';
-      hudToggleBtn.title = hidden ? 'Show toolbar and scene panel (H)' : 'Hide toolbar and scene panel (H)';
-      hudToggleBtn.setAttribute('aria-expanded', String(!hidden));
+      scenePanelToggleBtn.textContent = hidden ? 'Show Objects' : 'Hide Objects';
+      scenePanelToggleBtn.title = hidden ? 'Show object and scene panel (H)' : 'Hide object and scene panel (H)';
+      scenePanelToggleBtn.setAttribute('aria-expanded', String(!hidden));
     }
-    hudToggleBtn.onclick = () => setUIHidden(!hud.classList.contains('hidden'));
+    scenePanelToggleBtn.onclick = () => setScenePanelHidden(!scenePanel.classList.contains('hidden'));
 
     urlInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') handleUrl(urlInput.value);
@@ -2740,7 +2731,7 @@
       if (k === 'f') frameObject(contentRoot);
       if (k === 'x') flipBtn.click();
       if (k === 'h') {
-        setUIHidden(!hud.classList.contains('hidden'));
+        setScenePanelHidden(!scenePanel.classList.contains('hidden'));
       }
       if (k === 'g') setGizmoMode('translate');
       if (k === 't') setGizmoMode('rotate');

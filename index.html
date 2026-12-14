@@ -980,53 +980,81 @@
     }
 
     // ------------------------------------------------------------------
-    // Seamless Single-Session VR <-> AR Switching (Zero Teardown!)
+    // WebXR mode switching. immersive-vr and immersive-ar are DIFFERENT
+    // session types; WebXR cannot turn one into the other in-place.
+    // End the current session first, then require a fresh user click to
+    // request the other session (requestSession needs user activation).
     // ------------------------------------------------------------------
-    let xrDisplayMode = 'vr'; // 'vr' (opaque world) | 'ar' (transparent passthrough)
-    let activeSessionType = null; // 'immersive-vr' | 'immersive-ar' | null
+    let xrDisplayMode = 'vr';
+    let activeSessionType = null;
     let vrSupported = false;
     let arSupported = false;
+    let pendingXRMode = null;
 
     if (navigator.xr) {
       navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
         vrSupported = !!ok;
         vrBtn.disabled = !vrSupported;
-        vrBtn.title = vrSupported ? 'Enter / Switch to VR' : 'VR not supported';
-      }).catch(() => {});
+        vrBtn.title = vrSupported ? 'Enter VR / end current XR session' : 'VR not supported by this browser/device';
+      }).catch((err) => {
+        vrBtn.disabled = true;
+        vrBtn.title = 'VR support check failed';
+        console.warn('VR support check failed:', err);
+      });
       navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
         arSupported = !!ok;
         arBtn.disabled = !arSupported;
-        arBtn.title = arSupported ? 'Enter / Switch to AR Passthrough' : 'AR not supported';
-      }).catch(() => {});
+        arBtn.title = arSupported ? 'Enter AR passthrough / end current XR session' : 'AR passthrough not supported by this browser/device';
+      }).catch((err) => {
+        arBtn.disabled = true;
+        arBtn.title = 'AR support check failed';
+        console.warn('AR support check failed:', err);
+      });
+    } else {
+      vrBtn.disabled = true;
+      arBtn.disabled = true;
+      vrBtn.title = arBtn.title = 'WebXR is unavailable. Use a WebXR-compatible browser on a supported headset.';
     }
 
     function applyXRDisplayMode() {
       if (!renderer.xr.isPresenting) return;
-      const canPass = activeSessionType === 'immersive-ar';
-      if (xrDisplayMode === 'ar' && canPass) {
-        scene.background = null;
-        renderer.setClearAlpha(0);
-      } else {
-        scene.background = bgColor;
-        renderer.setClearAlpha(1);
-      }
-      vrBtn.classList.toggle('active-green', xrDisplayMode === 'vr');
-      arBtn.classList.toggle('active-green', xrDisplayMode === 'ar' && canPass);
+      const showPassthrough = activeSessionType === 'immersive-ar' && xrDisplayMode === 'ar';
+      scene.background = showPassthrough ? null : bgColor;
+      renderer.setClearAlpha(showPassthrough ? 0 : 1);
+      vrBtn.classList.toggle('active-green', activeSessionType === 'immersive-vr');
+      arBtn.classList.toggle('active-green', showPassthrough);
       vrToolbar?.markDirty();
     }
 
     function toggleXRDisplayMode(requestedMode = null, trigger = 'gesture') {
       const target = requestedMode || (xrDisplayMode === 'ar' ? 'vr' : 'ar');
-      if (!renderer.xr.isPresenting) {
-        return startXR(target === 'ar' ? 'immersive-ar' : 'immersive-vr', target);
-      }
-      if (target === 'ar' && activeSessionType !== 'immersive-ar') {
-        showToast('AR passthrough unavailable in this VR-only runtime.', true);
+      if (target === 'ar' && !arSupported) {
+        showToast('This device/browser does not support immersive AR passthrough.', true);
         return;
       }
-      xrDisplayMode = target;
-      applyXRDisplayMode();
-      showToast(`${xrDisplayMode === 'ar' ? 'AR Passthrough' : 'VR'} (${trigger})`);
+      if (target === 'vr' && !vrSupported) {
+        showToast('This device/browser does not support immersive VR.', true);
+        return;
+      }
+      const session = renderer.xr.getSession();
+      if (session) {
+        if (activeSessionType === (target === 'ar' ? 'immersive-ar' : 'immersive-vr')) {
+          showToast(`Already in ${target.toUpperCase()}.`);
+          return;
+        }
+        pendingXRMode = target;
+        showToast(`Leaving current XR mode. After returning, tap ${target.toUpperCase()} to enter it.`);
+        session.end().catch((err) => {
+          pendingXRMode = null;
+          showToast(`Could not end XR session: ${err?.message || 'unknown error'}`, true);
+        });
+        return;
+      }
+      if (trigger !== 'button') {
+        showToast(`Return to the page, then tap ${target.toUpperCase()} to enter that mode.`);
+        return;
+      }
+      startXR(target === 'ar' ? 'immersive-ar' : 'immersive-vr', target);
     }
 
     renderer.xr.addEventListener('sessionstart', () => {
@@ -1063,47 +1091,63 @@
       visuals?.setSize();
       vrToolbar.onSessionEnd();
       handsSystem.onSessionEnd();
+
+      if (pendingXRMode) {
+        const nextMode = pendingXRMode;
+        pendingXRMode = null;
+        xrDisplayMode = nextMode;
+        showToast(`XR session ended. Tap ${nextMode.toUpperCase()} to start ${nextMode.toUpperCase()}.`);
+      }
     });
 
     async function startXR(buttonMode, initialDisplay = null) {
       ensureAudioContext();
-      const existing = renderer.xr.getSession();
       const desiredDisplay = initialDisplay || (buttonMode === 'immersive-ar' ? 'ar' : 'vr');
+      const desiredSessionType = desiredDisplay === 'ar' ? 'immersive-ar' : 'immersive-vr';
 
+      if (!navigator.xr) {
+        showToast('WebXR is unavailable in this browser.', true);
+        return;
+      }
+      if (desiredDisplay === 'ar' && !arSupported) {
+        showToast('Immersive AR passthrough is not supported on this device/browser.', true);
+        return;
+      }
+      if (desiredDisplay === 'vr' && !vrSupported) {
+        showToast('Immersive VR is not supported on this device/browser.', true);
+        return;
+      }
+
+      const existing = renderer.xr.getSession();
       if (existing) {
-        if (xrDisplayMode !== desiredDisplay) {
-          toggleXRDisplayMode(desiredDisplay, 'button');
+        if (activeSessionType === desiredSessionType) {
+          await existing.end();
           return;
         }
+        pendingXRMode = desiredDisplay;
+        showToast(`Leaving current XR mode. Tap ${desiredDisplay.toUpperCase()} again after returning to the page.`);
         await existing.end();
         return;
       }
 
       xrDisplayMode = desiredDisplay;
-      // Launch unified 'immersive-ar' whenever supported so VR <-> AR toggles in 0ms without leaving XR!
-      const sessionOrder = arSupported
-        ? ['immersive-ar', 'immersive-vr']
-        : ['immersive-vr'];
-
+      pendingXRMode = null;
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
       try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
 
-      let lastErr = null;
-      for (const sType of sessionOrder) {
-        try {
-          const session = await navigator.xr.requestSession(sType, {
-            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
-          });
-          activeSessionType = sType;
-          await renderer.xr.setSession(session);
-          return;
-        } catch (err) {
-          lastErr = err;
-        }
+      try {
+        // Request EXACTLY the mode selected by the user. Never silently
+        // substitute immersive-ar for immersive-vr (or the reverse).
+        const session = await navigator.xr.requestSession(desiredSessionType, {
+          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
+        });
+        activeSessionType = desiredSessionType;
+        await renderer.xr.setSession(session);
+      } catch (err) {
+        activeSessionType = null;
+        console.error(`Failed to start ${desiredSessionType}:`, err);
+        showToast(`${desiredDisplay.toUpperCase()} failed: ${err?.message || 'unknown WebXR error'}`, true);
       }
-      activeSessionType = null;
-      console.error(lastErr);
-      showToast(`WebXR failed: ${lastErr?.message || 'unknown error'}`, true);
     }
 
     vrBtn.onclick = () => startXR('immersive-vr', 'vr');

@@ -4,9 +4,10 @@ import * as THREE from 'three';
 
 /**
  * Character IK (Arms, Elbows, Knees, Feet, Head, Hips, Any Body Joint),
- * Swing-Twist Decomposition + Anatomical Hinge/Cone Limits (Zero Twisting),
+ * Swing-Twist Decomposition + Anatomical Joint/Hinge Limits (Zero Twisting),
  * Floor-Locked Flat Feet & Stance-Anchored Stepping (Zero Doll-Sliding),
- * Safe Runtime Viggle VSPLAT Bridge, Viewer Look-At, & Facial Lip-Sync
+ * Live Runtime Viggle VSPLAT Pose/Skeleton/GPU-Skinning Bridge,
+ * Viewer Look-At, & Facial Lip-Sync
  */
 export function createIKManager(ctx) {
   const {
@@ -53,7 +54,7 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 1. Safe Discovery for GLB & Viggle VSPLAT
+  // 1. Deep Structural Runtime Discovery for GLB & Viggle VSPLAT
   // ------------------------------------------------------------------
   const STANDARD_JOINT_NAMES = [
     'pelvis', 'hips', 'Pelvis', 'Hips', 'mixamorigHips',
@@ -73,21 +74,6 @@ export function createIKManager(ctx) {
   ];
 
   const BONE_NAME_HINT_RE = /(pelvis|hip|spine|chest|neck|head|clavicle|shoulder|upperarm|lowerarm|forearm|arm|hand|wrist|thigh|calf|shin|leg|knee|foot|ankle|toe|ball_[lr]|facial|jaw|lip|eyelid)/i;
-
-  function getProtoMethods(obj) {
-    if (!obj || typeof obj !== 'object') return [];
-    const out = new Set();
-    let cur = Object.getPrototypeOf(obj);
-    let depth = 0;
-    while (cur && cur !== Object.prototype && depth < 4) {
-      for (const k of Object.getOwnPropertyNames(cur)) {
-        if (k !== 'constructor' && typeof obj[k] === 'function') out.add(k);
-      }
-      cur = Object.getPrototypeOf(cur);
-      depth++;
-    }
-    return Array.from(out);
-  }
 
   function getAllKeysAndGetters(obj) {
     const keys = new Set();
@@ -199,20 +185,22 @@ export function createIKManager(ctx) {
     return false;
   }
 
-  function looksLikeJointList(arr) {
-    if (!Array.isArray(arr) || arr.length < 4) return false;
+  function looksLikeJointNameList(arr) {
+    if (!Array.isArray(arr) || arr.length < 10) return false;
     let hits = 0;
-    for (let i = 0; i < Math.min(arr.length, 80); i++) {
+    for (let i = 0; i < Math.min(arr.length, 60); i++) {
       const s = typeof arr[i] === 'string' ? arr[i] : arr[i]?.name;
       if (typeof s === 'string' && BONE_NAME_HINT_RE.test(s)) hits++;
     }
-    return hits >= 2;
+    return hits >= 4;
   }
 
   function collectAllBonesAndSkeletons(root) {
     const bones = [];
     const seenBones = new Set();
     const skeletons = new Set();
+    const boneTextures = new Set();
+    const skinTargets = new Set();
     const engineBoneLinks = new Map();
     const visitedObjs = new Set();
 
@@ -220,12 +208,13 @@ export function createIKManager(ctx) {
     let viggleArmature = null;
     let viggleSkeleton = null;
     let vigglePose = null;
-    const discoveredJointLists = [];
-    const discoveredMatArrays = [];
-    const discoveredQuatArrays = [];
-    const discoveredVecArrays = [];
+    let viggleSplat = null;
+    const discoveredJointLists = []; // { source, key, arr }
+    const discoveredMatArrays = [];  // { source, key, arr }
+    const discoveredQuatArrays = []; // { source, key, arr }
+    const discoveredVecArrays = [];  // { source, key, arr }
     const discoveredParentArrays = [];
-    const nameIndexMaps = [];
+    const shaderUniformBoneMats = []; // { material, key, tex?, arr? }
 
     const addNode = (b, forceName = null) => {
       if (!b || typeof b !== 'object' || seenBones.has(b)) return null;
@@ -248,10 +237,10 @@ export function createIKManager(ctx) {
 
     const classifyArray = (source, key, val) => {
       if (!val) return;
-      if (looksLikeJointList(val)) {
+      if (looksLikeJointNameList(val)) {
         discoveredJointLists.push({ source, key, arr: val });
       }
-      if (Array.isArray(val) && val.length >= 10 && val.length < 1000) {
+      if (Array.isArray(val) && val.length >= 10) {
         const first = val[0];
         if (first && typeof first === 'object') {
           const buf = first.data || first.elements || first._data;
@@ -267,15 +256,15 @@ export function createIKManager(ctx) {
         } else if (typeof first === 'number' && /parent/i.test(key)) {
           discoveredParentArrays.push({ source, key, arr: val });
         }
-      } else if (ArrayBuffer.isView(val) && val.length < 16000) {
-        if (/parent/i.test(key) && val.length >= 8) {
+      } else if (ArrayBuffer.isView(val)) {
+        if (/parent/i.test(key) && val.length >= 10) {
           discoveredParentArrays.push({ source, key, arr: val });
         } else if (val instanceof Float32Array) {
-          if (/mat|world|bind|local/i.test(key) && val.length >= 128 && val.length % 16 === 0) {
+          if (/mat|skin|world|bind|transform/i.test(key) && val.length >= 160 && val.length % 16 === 0) {
             discoveredMatArrays.push({ source, key, arr: val });
-          } else if (/rot|quat/i.test(key) && val.length >= 32 && val.length % 4 === 0) {
+          } else if (/rot|quat/i.test(key) && val.length >= 40 && val.length % 4 === 0) {
             discoveredQuatArrays.push({ source, key, arr: val });
-          } else if (/pos|trans|loc/i.test(key) && val.length >= 24 && val.length % 3 === 0) {
+          } else if (/pos|trans|loc/i.test(key) && val.length >= 30 && val.length % 3 === 0) {
             discoveredVecArrays.push({ source, key, arr: val });
           }
         }
@@ -289,6 +278,15 @@ export function createIKManager(ctx) {
 
       if (obj.isSkeleton || (Array.isArray(obj.bones) && typeof obj.update === 'function')) {
         skeletons.add(obj);
+        if (obj.boneTexture) boneTextures.add(obj.boneTexture);
+      }
+
+      if (
+        obj.skin || obj.updateSkinning || obj.updateMatrices || obj.computeWorldMatrices ||
+        obj.updateWorldMatrices || obj.applyPose || obj.updatePose || obj.syncPose ||
+        obj.updateJoints || obj.upload || obj.computeSkinning || obj.setPose || obj.writePose
+      ) {
+        skinTargets.add(obj);
       }
 
       if (/character/i.test(path) && !viggleCharacter && (obj.armature || obj.pose || obj.skeleton || typeof obj.play === 'function')) {
@@ -297,6 +295,7 @@ export function createIKManager(ctx) {
       if (/armature/i.test(path) && !viggleArmature) viggleArmature = obj;
       if (/skeleton/i.test(path) && !viggleSkeleton) viggleSkeleton = obj;
       if (/pose/i.test(path) && !vigglePose) vigglePose = obj;
+      if (/splat/i.test(path) && !viggleSplat && obj !== root) viggleSplat = obj;
 
       if (typeof obj.bone === 'function' || typeof obj.joint === 'function' || typeof obj.getBone === 'function' || typeof obj.getJoint === 'function') {
         for (const fnName of ['joint', 'getJoint', 'getBone', 'bone', 'findByName']) {
@@ -316,10 +315,14 @@ export function createIKManager(ctx) {
 
       const keys = getAllKeysAndGetters(obj);
       for (const k of keys) {
-        if (k === 'parent' || (k === 'children' && obj.isObject3D) || k === 'scene' || k === 'renderer' || k === 'camera') continue;
+        if (k === 'parent' || k === 'children' && obj.isObject3D || k === 'scene' || k === 'renderer' || k === 'camera') continue;
         const val = safeGetProp(obj, k);
         if (!val || typeof val !== 'object') continue;
-        if (val.isTexture || val.isBufferGeometry || val.isMaterial) continue;
+
+        if (val.isDataTexture || val.isTexture) {
+          if (/bone|skin|pose|joint|mat|arm/i.test(k)) boneTextures.add(val);
+          continue;
+        }
 
         if (Array.isArray(val) || ArrayBuffer.isView(val)) {
           classifyArray(obj, k, val);
@@ -335,31 +338,18 @@ export function createIKManager(ctx) {
         }
 
         if (val instanceof Map) {
-          let numMapHits = 0;
           val.forEach((v, mk) => {
-            if (typeof mk === 'string') {
-              if (typeof v === 'number' && BONE_NAME_HINT_RE.test(mk)) numMapHits++;
-              else if (v && typeof v === 'object') {
-                addNode(v, mk);
-                linkEngineBone(mk, v);
-              }
+            if (typeof mk === 'string' && v && typeof v === 'object') {
+              addNode(v, mk);
+              linkEngineBone(mk, v);
             }
           });
-          if (numMapHits >= 4) nameIndexMaps.push(val);
           continue;
         }
 
-        if (!val.isObject3D && Object.keys(val).length >= 10 && Object.keys(val).length < 600) {
-          const sampleKeys = Object.keys(val).slice(0, 20);
-          if (sampleKeys.filter((sk) => BONE_NAME_HINT_RE.test(sk) && typeof val[sk] === 'number').length >= 3) {
-            nameIndexMaps.push(val);
-            continue;
-          }
-        }
-
         if (
-          /^(character|_character|armature|_armature|skeleton|_skeleton|pose|_pose|rig|_rig|entity|_entity|impl|_impl|core|_core|state|_state)$/i.test(k) ||
-          depth < 1
+          /^(character|_character|armature|_armature|skeleton|_skeleton|pose|_pose|rig|_rig|skin|_skin|entity|_entity|splat|_splat|mesh|_mesh|impl|_impl|core|_core|state|_state|anim|_anim|mixer|_mixer)$/i.test(k) ||
+          depth < 2
         ) {
           inspectDeep(val, depth + 1, `${path}.${k}`);
         }
@@ -369,34 +359,36 @@ export function createIKManager(ctx) {
     inspectDeep(root, 0, 'root');
     if (root.character) viggleCharacter ||= root.character;
     if (viggleCharacter?.armature) viggleArmature ||= viggleCharacter.armature;
-    if (viggleArmature?.skeleton) viggleSkeleton ||= viggleArmature.skeleton;
+    if (viggleArmature?.skeleton) viggleSkeleton ||= viggleCharacter?.armature?.skeleton || viggleArmature.skeleton;
     if (viggleCharacter?.pose) vigglePose ||= viggleCharacter.pose;
     if (viggleArmature?.pose) vigglePose ||= viggleArmature.pose;
 
-    if (discoveredJointLists.length === 0 && nameIndexMaps.length > 0) {
-      const m = nameIndexMaps[0];
-      const names = [];
-      if (m instanceof Map) m.forEach((idx, name) => { names[idx] = name; });
-      else for (const [name, idx] of Object.entries(m)) { if (typeof idx === 'number') names[idx] = name; }
-      if (names.length >= 4) discoveredJointLists.push({ source: viggleSkeleton || viggleArmature || root, key: 'nameIndexMap', arr: names });
-    }
-
-    if (discoveredJointLists.length === 0 && viggleSkeleton) {
-      const cnt = viggleSkeleton.count ?? viggleSkeleton.numBones ?? viggleSkeleton.jointCount ?? viggleSkeleton.length ?? 0;
-      const fn = viggleSkeleton.boneName || viggleSkeleton.jointName || viggleSkeleton.nameOf || viggleSkeleton.getName;
-      if (cnt >= 10 && typeof fn === 'function') {
-        const names = [];
-        for (let i = 0; i < cnt; i++) {
-          try { names.push(fn.call(viggleSkeleton, i)); } catch { names.push(`joint_${i}`); }
-        }
-        if (looksLikeJointList(names)) discoveredJointLists.push({ source: viggleSkeleton, key: 'skeletonMethod', arr: names });
-      }
-    }
-
     root.traverse((o) => {
       if (o.skeleton) inspectDeep(o.skeleton, 1, 'mesh.skeleton');
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const mat of mats) {
+        if (mat?.uniforms) {
+          for (const [uName, u] of Object.entries(mat.uniforms)) {
+            if (!u) continue;
+            const uv = u.value;
+            if (uv && (uv.isDataTexture || uv.isTexture)) {
+              if (/bone|skin|pose|joint|mat|arm/i.test(uName) || (uv.image?.data instanceof Float32Array)) {
+                boneTextures.add(uv);
+                shaderUniformBoneMats.push({ material: mat, key: uName, tex: uv });
+              }
+            } else if (Array.isArray(uv) || uv instanceof Float32Array) {
+              if (/bone|skin|pose|joint|mat/i.test(uName)) {
+                shaderUniformBoneMats.push({ material: mat, key: uName, arr: uv });
+              }
+            }
+          }
+        }
+      }
       if (o.isBone || (o.name && BONE_NAME_HINT_RE.test(o.name) && o !== root)) {
         addNode(o);
+      }
+      if (o.skin || o.updateSkinning || o.updateMatrices || o.computeWorldMatrices || o.applyPose) {
+        skinTargets.add(o);
       }
     });
 
@@ -405,48 +397,52 @@ export function createIKManager(ctx) {
       armature: viggleArmature,
       skeleton: viggleSkeleton,
       pose: vigglePose,
+      splat: viggleSplat,
       discoveredJointLists,
       discoveredMatArrays,
       discoveredQuatArrays,
       discoveredVecArrays,
-      discoveredParentArrays
+      discoveredParentArrays,
+      shaderUniformBoneMats,
+      boneTextures: Array.from(boneTextures),
+      skinTargets: Array.from(skinTargets)
     });
 
     return {
       bones,
       skeletons: Array.from(skeletons),
+      boneTextures: Array.from(boneTextures),
+      skinTargets: Array.from(skinTargets),
       engineBoneLinks,
       vsplatBridge,
       diag: {
-        splatCharKeys: getAllKeysAndGetters(root),
-        splatCharMethods: getProtoMethods(root),
         charKeys: viggleCharacter ? getAllKeysAndGetters(viggleCharacter) : null,
-        charMethods: viggleCharacter ? getProtoMethods(viggleCharacter) : null,
         armKeys: viggleArmature ? getAllKeysAndGetters(viggleArmature) : null,
-        armMethods: viggleArmature ? getProtoMethods(viggleArmature) : null,
         skelKeys: viggleSkeleton ? getAllKeysAndGetters(viggleSkeleton) : null,
-        skelMethods: viggleSkeleton ? getProtoMethods(viggleSkeleton) : null,
-        poseProtoMethods: viggleModule?.Pose ? getProtoMethods(viggleModule.Pose.prototype) : null,
-        ragdollProtoMethods: viggleModule?.Ragdoll ? getProtoMethods(viggleModule.Ragdoll.prototype) : null,
+        poseKeys: vigglePose ? getAllKeysAndGetters(vigglePose) : null,
         jointLists: discoveredJointLists.map((d) => `${d.key}(${d.arr.length})`),
         matArrays: discoveredMatArrays.map((d) => `${d.key}(${d.arr.length})`),
         quatArrays: discoveredQuatArrays.map((d) => `${d.key}(${d.arr.length})`),
-        vecArrays: discoveredVecArrays.map((d) => `${d.key}(${d.arr.length})`)
+        vecArrays: discoveredVecArrays.map((d) => `${d.key}(${d.arr.length})`),
+        uniforms: shaderUniformBoneMats.map((u) => u.key),
+        viggleExports: viggleModule ? Object.keys(viggleModule) : null
       }
     };
   }
 
   function buildVSplatBridge(root, bones, engineBoneLinks, info) {
     const {
-      character, armature, skeleton, pose,
+      character, armature, skeleton, pose, splat,
       discoveredJointLists, discoveredMatArrays, discoveredQuatArrays,
-      discoveredVecArrays, discoveredParentArrays
+      discoveredVecArrays, discoveredParentArrays, shaderUniformBoneMats,
+      boneTextures, skinTargets
     } = info;
 
-    if (!character && !armature && !skeleton && !pose && discoveredJointLists.length === 0) {
+    if (!character && !armature && !skeleton && !pose && discoveredJointLists.length === 0 && engineBoneLinks.size === 0) {
       return null;
     }
 
+    // Pick best joint list (prefer skeleton.bones / joints / names)
     let jointListRec =
       discoveredJointLists.find((d) => d.source === skeleton) ||
       discoveredJointLists.find((d) => d.source === armature) ||
@@ -454,48 +450,67 @@ export function createIKManager(ctx) {
       null;
 
     const jointCount = jointListRec ? jointListRec.arr.length : 0;
-    if (bones.length === 0 && jointCount === 0) return null;
-
     const parentArr =
       discoveredParentArrays.find((d) => d.arr.length === jointCount)?.arr ||
       discoveredParentArrays[0]?.arr || null;
 
-    let runtimeCapturedPose = null;
-    const getPoseObj = () => runtimeCapturedPose || character?.pose || armature?.pose || root?.pose || pose || character?.getPose?.() || null;
-
+    // Pick best local rotation, local position, world matrix, invBind matrix sources
     const matchArr = (list, re, excludeRe) =>
       list.find((d) => re.test(d.key) && (!excludeRe || !excludeRe.test(d.key)) && (d.arr.length === jointCount || d.arr.length === jointCount * 16 || d.arr.length === jointCount * 4 || d.arr.length === jointCount * 3))?.arr || null;
 
     const rotArrRef = () => {
-      const p = getPoseObj();
-      return p?.localRotations || p?.rotations || p?.quaternions || p?.rot || matchArr(discoveredQuatArrays, /rot|quat/i);
+      const p = character?.pose || armature?.pose || pose;
+      if (p) {
+        const direct = p.localRotations || p.rotations || p.quaternions || p.rot || p._rotations;
+        if (direct) return direct;
+      }
+      return matchArr(discoveredQuatArrays, /rot|quat/i);
     };
     const posArrRef = () => {
-      const p = getPoseObj();
-      return p?.localPositions || p?.positions || p?.translations || p?.pos || matchArr(discoveredVecArrays, /pos|trans/i);
+      const p = character?.pose || armature?.pose || pose;
+      if (p) {
+        const direct = p.localPositions || p.positions || p.translations || p.pos || p._positions;
+        if (direct) return direct;
+      }
+      return matchArr(discoveredVecArrays, /pos|trans/i);
     };
     const worldMatArrRef = () => {
-      const p = getPoseObj();
-      return p?.worldMatrices || p?.worlds || p?.world || p?.matrices || matchArr(discoveredMatArrays, /world|pose/i, /inv|bind|skin/i);
+      const p = character?.pose || armature?.pose || pose;
+      if (p) {
+        const direct = p.worldMatrices || p.worlds || p.world || p.matrices || p._worldMatrices;
+        if (direct) return direct;
+      }
+      return matchArr(discoveredMatArrays, /world|pose|global/i, /inv|bind|skin/i);
     };
     const localMatArrRef = () => {
-      const p = getPoseObj();
-      return p?.localMatrices || p?.locals || p?.local || matchArr(discoveredMatArrays, /local/i, /inv|bind|skin|world/i);
+      const p = character?.pose || armature?.pose || pose;
+      if (p) {
+        const direct = p.localMatrices || p.locals || p.local || p._localMatrices;
+        if (direct) return direct;
+      }
+      return matchArr(discoveredMatArrays, /local/i, /inv|bind|skin|world/i);
     };
+    const invBindArr =
+      matchArr(discoveredMatArrays, /inv.?bind|inverse.?bind/i) ||
+      skeleton?.invBindMatrices || skeleton?.inverseBindMatrices || null;
+    const skinMatArr =
+      matchArr(discoveredMatArrays, /skin/i, /inv/i) ||
+      character?.skinMatrices || armature?.skinMatrices || null;
 
     const bridgedJoints = [];
-    const tempBones = [];
     const _vTmp = new THREE.Vector3();
     const _qTmp = new THREE.Quaternion();
     const _sTmp = new THREE.Vector3();
+    const _mTmp = new THREE.Matrix4();
     const _mParentInv = new THREE.Matrix4();
     const _mLocal = new THREE.Matrix4();
     const _mWorld = new THREE.Matrix4();
 
-    let mirrorRoot = null;
     if (bones.length === 0 && jointCount > 0) {
-      mirrorRoot = new THREE.Group();
+      const mirrorRoot = new THREE.Group();
       mirrorRoot.name = 'VSPLAT_MIRROR_RIG';
+      root.add(mirrorRoot);
+
       const jArr = jointListRec.arr;
       for (let i = 0; i < jointCount; i++) {
         const item = jArr[i];
@@ -505,15 +520,13 @@ export function createIKManager(ctx) {
 
         let pIdx = -1;
         if (parentArr && i < parentArr.length) pIdx = parentArr[i];
-        else if (typeof skeleton?.parent === 'function') { try { pIdx = skeleton.parent(i); } catch {} }
-        else if (typeof skeleton?.parentIndex === 'function') { try { pIdx = skeleton.parentIndex(i); } catch {} }
         else if (typeof item?.parentIndex === 'number') pIdx = item.parentIndex;
         else if (typeof item?.parent === 'number') pIdx = item.parent;
 
         const bone = new THREE.Bone();
         bone.name = jName;
-        bridgedJoints.push({ index: i, name: jName, bone, node, parentIdx: pIdx, mirrored: true });
-        tempBones.push(bone);
+        bridgedJoints.push({ index: i, name: jName, bone, node, parentIdx: pIdx, mirrored: true, invBind: null });
+        bones.push(bone);
       }
 
       for (let i = 0; i < bridgedJoints.length; i++) {
@@ -541,12 +554,17 @@ export function createIKManager(ctx) {
         const links = bone.name ? engineBoneLinks.get(String(bone.name).toLowerCase()) : null;
         bridgedJoints.push({
           index: idx, name: bone.name, bone, node: links ? links[0] : null,
-          parentIdx: -1, mirrored: false
+          parentIdx: -1, mirrored: false, invBind: null
         });
       });
+    } else {
+      return null;
     }
 
-    function readPoseIntoBones() {
+    // Cache inverse bind matrices (either from skeleton or inverted rest world matrices)
+    const getPoseObj = () => character?.pose || armature?.pose || root?.pose || pose || null;
+
+    function readRestOrCurrentPoseIntoBones(isInit = false) {
       const activePose = getPoseObj();
       const rotArr = rotArrRef();
       const posArr = posArrRef();
@@ -558,10 +576,12 @@ export function createIKManager(ctx) {
         if (!rec.mirrored) continue;
 
         let gotLoc = false;
+
+        // 1) Try Pose methods (getLocalRotation/Position, getRotation/Position, joint(i))
         if (activePose) {
           if (typeof activePose.getLocalRotation === 'function' || typeof activePose.getRotation === 'function') {
             try {
-              const rq = activePose.getLocalRotation?.(rec.index) ?? activePose.getRotation?.(rec.index);
+              const rq = activePose.getLocalRotation?.(rec.index) ?? activePose.getRotation?.(rec.index) ?? activePose.getRotation?.(rec.name);
               if (readQuatFromAny(rq, _qTmp) && _qTmp.lengthSq() > 1e-6) {
                 rec.bone.quaternion.copy(_qTmp).normalize();
                 gotLoc = true;
@@ -570,23 +590,13 @@ export function createIKManager(ctx) {
           }
           if (typeof activePose.getLocalPosition === 'function' || typeof activePose.getPosition === 'function') {
             try {
-              const rp = activePose.getLocalPosition?.(rec.index) ?? activePose.getPosition?.(rec.index);
+              const rp = activePose.getLocalPosition?.(rec.index) ?? activePose.getPosition?.(rec.index) ?? activePose.getPosition?.(rec.name);
               if (readVec3FromAny(rp, _vTmp)) rec.bone.position.copy(_vTmp);
-            } catch {}
-          }
-          if (!gotLoc && typeof activePose.getLocal === 'function') {
-            try {
-              const m = activePose.getLocal(rec.index);
-              if (readMat4FromAny(m, _mLocal)) {
-                _mLocal.decompose(_vTmp, _qTmp, _sTmp);
-                rec.bone.position.copy(_vTmp);
-                rec.bone.quaternion.copy(_qTmp).normalize();
-                gotLoc = true;
-              }
             } catch {}
           }
         }
 
+        // 2) Try direct local rotation / position arrays
         if (!gotLoc && rotArr) {
           if (rotArr instanceof Float32Array && rotArr.length >= (rec.index + 1) * 4) {
             _qTmp.set(rotArr[rec.index * 4], rotArr[rec.index * 4 + 1], rotArr[rec.index * 4 + 2], rotArr[rec.index * 4 + 3]);
@@ -604,6 +614,7 @@ export function createIKManager(ctx) {
           }
         }
 
+        // 3) Try local matrix array
         if (!gotLoc && locMatArr) {
           let okM = false;
           if (locMatArr instanceof Float32Array && locMatArr.length >= (rec.index + 1) * 16) {
@@ -616,10 +627,12 @@ export function createIKManager(ctx) {
             _mLocal.decompose(_vTmp, _qTmp, _sTmp);
             rec.bone.position.copy(_vTmp);
             rec.bone.quaternion.copy(_qTmp).normalize();
+            rec.bone.scale.copy(_sTmp);
             gotLoc = true;
           }
         }
 
+        // 4) Try GraphNode / Joint object properties
         if (!gotLoc && rec.node) {
           const nq = rec.node.getLocalRotation?.() || rec.node.localRotation || rec.node.quaternion || rec.node.rotation || rec.node.rot || rec.node.restRotation;
           const np = rec.node.getLocalPosition?.() || rec.node.localPosition || rec.node.position || rec.node.pos || rec.node.restPosition;
@@ -630,6 +643,7 @@ export function createIKManager(ctx) {
           if (readVec3FromAny(np, _vTmp)) rec.bone.position.copy(_vTmp);
         }
 
+        // 5) Try world matrix array (convert world -> local via parent world!)
         if (!gotLoc && wrdMatArr) {
           let okW = false;
           if (wrdMatArr instanceof Float32Array && wrdMatArr.length >= (rec.index + 1) * 16) {
@@ -651,97 +665,129 @@ export function createIKManager(ctx) {
             _mLocal.decompose(_vTmp, _qTmp, _sTmp);
             rec.bone.position.copy(_vTmp);
             rec.bone.quaternion.copy(_qTmp).normalize();
+            rec.bone.scale.copy(_sTmp);
+          }
+        }
+
+        if (isInit && invBindArr) {
+          const ib = new THREE.Matrix4();
+          if (invBindArr instanceof Float32Array && invBindArr.length >= (rec.index + 1) * 16) {
+            ib.fromArray(invBindArr, rec.index * 16);
+            rec.invBind = ib;
+          } else if (invBindArr[rec.index] && readMat4FromAny(invBindArr[rec.index], ib)) {
+            rec.invBind = ib;
           }
         }
       }
+
       root.updateMatrixWorld(true);
+
+      if (isInit) {
+        const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+        for (const rec of bridgedJoints) {
+          if (!rec.invBind) {
+            const restLocalWorld = new THREE.Matrix4().multiplyMatrices(rootInv, rec.bone.matrixWorld);
+            rec.invBind = restLocalWorld.invert();
+          }
+        }
+      }
     }
 
-    // Validate that we actually read real 3D bone positions (span > 0.10m) before adopting mirror rig!
-    if (mirrorRoot) {
-      root.add(mirrorRoot);
-      readPoseIntoBones();
-      const box = new THREE.Box3();
-      const p = new THREE.Vector3();
-      for (const rec of bridgedJoints) {
-        rec.bone.getWorldPosition(p);
-        box.expandByPoint(p);
-      }
-      const span = box.isEmpty() ? 0 : box.getSize(_vTmp).length();
-      if (span < 0.10) {
-        root.remove(mirrorRoot);
-        return null; // Reject empty mirror rig cleanly — never corrupt VSPLAT!
-      }
-      bones.push(...tempBones);
-    }
-
-    function writePoseToEngine(bonesToPush) {
+    function writePoseAndSkinToEngine(bonesToPush) {
       const pushSet = new Set(bonesToPush);
       const activePose = getPoseObj();
       const rotArr = rotArrRef();
       const posArr = posArrRef();
       const locMatArr = localMatArrRef();
+      const wrdMatArr = worldMatArrRef();
+
+      root.updateMatrixWorld(true);
+      const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
 
       for (let i = 0; i < bridgedJoints.length; i++) {
         const rec = bridgedJoints[i];
         const b = rec.bone;
-        if (!pushSet.has(b)) continue;
 
-        if (activePose) {
-          try { activePose.setLocalRotation?.(rec.index, b.quaternion); } catch {}
-          try { activePose.setRotation?.(rec.index, b.quaternion); } catch {}
-          try { activePose.setLocalPosition?.(rec.index, b.position); } catch {}
-          try { activePose.setPosition?.(rec.index, b.position); } catch {}
-          if (typeof activePose.setLocal === 'function') {
-            try {
-              const mTarget = activePose.getLocal?.(rec.index);
-              _mLocal.compose(b.position, b.quaternion, b.scale);
-              if (mTarget && writeMat4ToAny(mTarget, _mLocal)) activePose.setLocal(rec.index, mTarget);
-            } catch {}
+        if (pushSet.has(b)) {
+          if (activePose) {
+            try { activePose.setLocalRotation?.(rec.index, b.quaternion); } catch {}
+            try { activePose.setRotation?.(rec.index, b.quaternion); } catch {}
+            try { activePose.setLocalPosition?.(rec.index, b.position); } catch {}
+            try { activePose.setPosition?.(rec.index, b.position); } catch {}
           }
-        }
-        if (rotArr) {
-          if (rotArr instanceof Float32Array && rotArr.length >= (rec.index + 1) * 4) {
-            rotArr[rec.index * 4] = b.quaternion.x;
-            rotArr[rec.index * 4 + 1] = b.quaternion.y;
-            rotArr[rec.index * 4 + 2] = b.quaternion.z;
-            rotArr[rec.index * 4 + 3] = b.quaternion.w;
-          } else if (rotArr[rec.index]) {
-            writeQuatToAny(rotArr[rec.index], b.quaternion);
-          }
-        }
-        if (posArr) {
-          if (posArr instanceof Float32Array && posArr.length >= (rec.index + 1) * 3) {
-            posArr[rec.index * 3] = b.position.x;
-            posArr[rec.index * 3 + 1] = b.position.y;
-            posArr[rec.index * 3 + 2] = b.position.z;
-          } else if (posArr[rec.index]) {
-            writeVec3ToAny(posArr[rec.index], b.position);
-          }
-        }
-        if (locMatArr) {
-          _mLocal.compose(b.position, b.quaternion, b.scale);
-          if (locMatArr instanceof Float32Array && locMatArr.length >= (rec.index + 1) * 16) {
-            _mLocal.toArray(locMatArr, rec.index * 16);
-          } else if (locMatArr[rec.index]) {
-            writeMat4ToAny(locMatArr[rec.index], _mLocal);
-          }
-        }
-        if (rec.node && rec.node !== b) {
-          if (typeof rec.node.setLocalRotation === 'function') {
-            try { rec.node.setLocalRotation(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w); } catch {
-              try { rec.node.setLocalRotation(b.quaternion); } catch {}
+          if (rotArr) {
+            if (rotArr instanceof Float32Array && rotArr.length >= (rec.index + 1) * 4) {
+              rotArr[rec.index * 4] = b.quaternion.x;
+              rotArr[rec.index * 4 + 1] = b.quaternion.y;
+              rotArr[rec.index * 4 + 2] = b.quaternion.z;
+              rotArr[rec.index * 4 + 3] = b.quaternion.w;
+            } else if (rotArr[rec.index]) {
+              writeQuatToAny(rotArr[rec.index], b.quaternion);
             }
           }
-          if (typeof rec.node.setLocalPosition === 'function') {
-            try { rec.node.setLocalPosition(b.position.x, b.position.y, b.position.z); } catch {
-              try { rec.node.setLocalPosition(b.position); } catch {}
+          if (posArr) {
+            if (posArr instanceof Float32Array && posArr.length >= (rec.index + 1) * 3) {
+              posArr[rec.index * 3] = b.position.x;
+              posArr[rec.index * 3 + 1] = b.position.y;
+              posArr[rec.index * 3 + 2] = b.position.z;
+            } else if (posArr[rec.index]) {
+              writeVec3ToAny(posArr[rec.index], b.position);
             }
           }
-          writeQuatToAny(rec.node.localRotation || rec.node.quaternion || rec.node.rot, b.quaternion);
-          writeVec3ToAny(rec.node.localPosition || rec.node.position || rec.node.pos, b.position);
-          if ('dirtyLocal' in rec.node) rec.node.dirtyLocal = true;
-          if ('dirtyWorld' in rec.node) rec.node.dirtyWorld = true;
+          if (locMatArr) {
+            _mLocal.compose(b.position, b.quaternion, b.scale);
+            if (locMatArr instanceof Float32Array && locMatArr.length >= (rec.index + 1) * 16) {
+              _mLocal.toArray(locMatArr, rec.index * 16);
+            } else if (locMatArr[rec.index]) {
+              writeMat4ToAny(locMatArr[rec.index], _mLocal);
+            }
+          }
+          if (rec.node && rec.node !== b) {
+            if (typeof rec.node.setLocalRotation === 'function') {
+              try { rec.node.setLocalRotation(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w); } catch {
+                try { rec.node.setLocalRotation(b.quaternion); } catch {}
+              }
+            }
+            if (typeof rec.node.setLocalPosition === 'function') {
+              try { rec.node.setLocalPosition(b.position.x, b.position.y, b.position.z); } catch {
+                try { rec.node.setLocalPosition(b.position); } catch {}
+              }
+            }
+            writeQuatToAny(rec.node.localRotation || rec.node.quaternion || rec.node.rot, b.quaternion);
+            writeVec3ToAny(rec.node.localPosition || rec.node.position || rec.node.pos, b.position);
+            if ('dirtyLocal' in rec.node) rec.node.dirtyLocal = true;
+            if ('dirtyWorld' in rec.node) rec.node.dirtyWorld = true;
+          }
+        }
+
+        // Write model-local world matrix & skin matrix (world * invBind) directly too!
+        _mWorld.multiplyMatrices(rootInv, b.matrixWorld);
+        if (wrdMatArr) {
+          if (wrdMatArr instanceof Float32Array && wrdMatArr.length >= (rec.index + 1) * 16) {
+            _mWorld.toArray(wrdMatArr, rec.index * 16);
+          } else if (wrdMatArr[rec.index]) {
+            writeMat4ToAny(wrdMatArr[rec.index], _mWorld);
+          }
+        }
+        if (rec.invBind) {
+          _mTmp.multiplyMatrices(_mWorld, rec.invBind);
+          if (skinMatArr) {
+            if (skinMatArr instanceof Float32Array && skinMatArr.length >= (rec.index + 1) * 16) {
+              _mTmp.toArray(skinMatArr, rec.index * 16);
+            } else if (skinMatArr[rec.index]) {
+              writeMat4ToAny(skinMatArr[rec.index], _mTmp);
+            }
+          }
+          for (const u of shaderUniformBoneMats) {
+            if (u.tex?.image?.data instanceof Float32Array && u.tex.image.data.length >= (rec.index + 1) * 16) {
+              _mTmp.toArray(u.tex.image.data, rec.index * 16);
+              u.tex.needsUpdate = true;
+            } else if (u.arr instanceof Float32Array && u.arr.length >= (rec.index + 1) * 16) {
+              _mTmp.toArray(u.arr, rec.index * 16);
+            } else if (Array.isArray(u.arr) && u.arr[rec.index]?.isMatrix4) {
+              u.arr[rec.index].copy(_mTmp);
+            }
+          }
         }
       }
 
@@ -751,19 +797,34 @@ export function createIKManager(ctx) {
       if (armature) {
         try { armature.applyPose?.(activePose); } catch {}
         try { armature.update?.(); } catch {}
+        try { armature.updateMatrices?.(); } catch {}
+        try { armature.computeWorldMatrices?.(); } catch {}
       }
       if (character) {
         try { character.applyPose?.(activePose); } catch {}
+        try { character.updateSkinning?.(); } catch {}
         try { character.skin?.(); } catch {}
+      }
+      if (splat) {
+        try { splat.update?.(); } catch {}
+        try { splat.skin?.(); } catch {}
+      }
+      for (const tex of boneTextures) {
+        try { tex.needsUpdate = true; } catch {}
+      }
+      for (const t of skinTargets) {
+        for (const fn of ['updateSkinning', 'skin', 'applyPose', 'uploadBones', 'upload', 'updateMatrices']) {
+          if (typeof t[fn] === 'function') { try { t[fn](); } catch {} }
+        }
       }
     }
 
+    readRestOrCurrentPoseIntoBones(true);
     return {
       hasMirroredJoints: bridgedJoints.some((r) => r.mirrored),
       jointCount: bridgedJoints.length,
-      captureRuntimePose: (p) => { if (p && typeof p === 'object') runtimeCapturedPose = p; },
-      syncFromEngine: readPoseIntoBones,
-      syncToEngine: writePoseToEngine
+      syncFromEngine: () => readRestOrCurrentPoseIntoBones(false),
+      syncToEngine: writePoseAndSkinToEngine
     };
   }
 
@@ -781,7 +842,7 @@ export function createIKManager(ctx) {
   }
 
   function mapCharacterRig(root) {
-    const { bones, skeletons, engineBoneLinks, vsplatBridge, diag } = collectAllBonesAndSkeletons(root);
+    const { bones, skeletons, boneTextures, skinTargets, engineBoneLinks, vsplatBridge, diag } = collectAllBonesAndSkeletons(root);
 
     const map = {
       hips: findBone(bones, [/^pelvis$/i, /^hips?$/i, /pelvis/i, /hips?/i, /^root_?jnt$/i]),
@@ -798,7 +859,7 @@ export function createIKManager(ctx) {
       rightShoulder: findBone(bones, [/clavicle_r$/i, /rightshoulder/i, /shoulder[_.]?r/i, /clavicle[_.]?r/i]),
       rightUpperArm: findBone(bones, [/upperarm_r$/i, /rightarm$/i, /rightupperarm/i, /upper[_.]?arm[_.]?r/i, /arm[_.]?r$/i]),
       rightForeArm: findBone(bones, [/lowerarm_r$/i, /rightforearm/i, /lower[_.]?arm[_.]?r/i, /forearm[_.]?r/i]),
-      rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r$/i, /wrist[_.]?r/i]),
+      rightHand: findBone(bones, [/^hand_r$/i, /righthand$/i, /hand[_.]?r$/i, /wrist[_.]?r$/i]),
 
       leftThigh: findBone(bones, [/^thigh_l$/i, /leftupleg/i, /thigh[_.]?l/i, /upleg[_.]?l/i, /leftthigh/i]),
       leftCalf: findBone(bones, [/^calf_l$/i, /leftleg$/i, /shin[_.]?l/i, /calf[_.]?l/i, /lowerleg[_.]?l/i, /leftknee/i]),
@@ -835,7 +896,7 @@ export function createIKManager(ctx) {
     else if (bones.length > 0) rigSummary += ' | Head Look/Talk';
     else rigSummary = 'No skeleton joints found';
 
-    return { bones, skeletons, engineBoneLinks, vsplatBridge, diag, map, morphMeshes, hasFaceBones, hasMorphs, hasLegs, rigSummary };
+    return { bones, skeletons, boneTextures, skinTargets, engineBoneLinks, vsplatBridge, diag, map, morphMeshes, hasFaceBones, hasMorphs, hasLegs, rigSummary };
   }
 
   // ------------------------------------------------------------------
@@ -863,7 +924,7 @@ export function createIKManager(ctx) {
     const obj = item.object;
     const ik = item.ik;
     if (!obj || !ik) return;
-    if (item.type !== 'VSPLAT' || ik.rig.isProxy || !ik.rig.vsplatBridge) return;
+    if (item.type !== 'VSPLAT' || ik.rig.isProxy) return;
 
     const bonesToPush = ik.rig.bones.filter((b) => dirtyBones.has(b));
     if (!bonesToPush.length) return;
@@ -874,7 +935,7 @@ export function createIKManager(ctx) {
     }
     obj.updateMatrixWorld(true);
 
-    ik.rig.vsplatBridge.syncToEngine(bonesToPush);
+    ik.rig.vsplatBridge?.syncToEngine(bonesToPush);
 
     for (const sk of ik.rig.skeletons) {
       try {
@@ -937,9 +998,10 @@ export function createIKManager(ctx) {
       headLocalFwd = fwdWorld.clone().applyQuaternion(_calQ.clone().invert()).normalize();
     }
 
+    // Calibrate each bone's local longitudinal axis & perpendicular rest-up axis (for Swing-Twist clamping!)
     const boneAxisLocal = new Map();
     const limbUpLocal = new Map();
-    const footUpLocal = new THREE.Map ? new THREE.Map() : new Map();
+    const footUpLocal = new Map();
 
     const recordBoneAxes = (bone, childBone, prefWorldUp) => {
       if (!bone) return;
@@ -1026,7 +1088,7 @@ export function createIKManager(ctx) {
     rig.bones.push(...bones);
     rig.isProxy = true;
     rig.hasLegs = true;
-    rig.rigSummary = `Proxy rig (${rig.diag?.charMethods?.slice(0, 4).join(',') || 'no skel'})`;
+    rig.rigSummary = 'Viggle proxy rig (check [VSPLAT Inspect] log)';
     item.object.updateMatrixWorld(true);
   }
 
@@ -1034,7 +1096,7 @@ export function createIKManager(ctx) {
     if (!item || item.ik) return;
     const rig = mapCharacterRig(item.object);
     if (item.type === 'VSPLAT') {
-      console.log('[VSPLAT API]', item.name, rig.diag);
+      console.log('[VSPLAT Inspect]', item.name, rig.diag, 'bones:', rig.bones.length);
       if (rig.bones.length === 0) addVSplatProxyRig(item, rig);
     }
     const { charLocalFwd, headLocalFwd, boneAxisLocal, limbUpLocal, footUpLocal } = calibrateCharacterAxes(item, rig);
@@ -1093,7 +1155,7 @@ export function createIKManager(ctx) {
       balanceStep: {
         active: false,
         t: 0,
-        dur: 0.34,
+        dur: 0.32,
         side: 'left',
         startRoot: new THREE.Vector3(),
         targetRoot: new THREE.Vector3(),
@@ -1128,25 +1190,17 @@ export function createIKManager(ctx) {
 
     item.ik = ikState;
 
-    if (item.type === 'VSPLAT' && rig.vsplatBridge) {
+    if (item.type === 'VSPLAT') {
       const obj = item.object;
       const ch = obj.character;
-      const onUpdateCb = (...args) => {
-        if (!item.ik) return;
-        for (const a of args) {
-          if (a && typeof a === 'object' && !a.isObject3D) {
-            rig.vsplatBridge?.captureRuntimePose(a);
-          }
-        }
-        rig.vsplatBridge?.syncFromEngine();
-        applyCharacterPose(item, true, 0.016);
-      };
-      if (typeof obj.on === 'function' && !obj._ikUpdateHooked) {
-        obj._ikUpdateHooked = true;
-        obj.on('update', onUpdateCb);
-      } else if (typeof obj.addEventListener === 'function' && !obj._ikUpdateHooked) {
-        obj._ikUpdateHooked = true;
-        obj.addEventListener('update', onUpdateCb);
+      const listenTarget = typeof obj.on === 'function' ? obj : (typeof ch?.on === 'function' ? ch : null);
+      if (listenTarget && !listenTarget._ikUpdateHooked) {
+        listenTarget._ikUpdateHooked = true;
+        listenTarget.on('update', () => {
+          if (!item.ik) return;
+          rig.vsplatBridge?.syncFromEngine();
+          applyCharacterPose(item, true, 0.016);
+        });
       }
       if (ch && typeof ch.skin === 'function' && !ch._ikHooked) {
         const origSkin = ch.skin.bind(ch);
@@ -1256,6 +1310,8 @@ export function createIKManager(ctx) {
     return Math.atan2(_calA.crossVectors(_vD, _vE).dot(axis), THREE.MathUtils.clamp(_vD.dot(_vE), -1, 1));
   }
 
+  // Exact Swing-Twist Decomposition around `localAxis`!
+  // Clamps axial twist (e.g. upper arm / thigh / spine pretzel spin) AND total swing independently!
   function clampSwingAndTwistFromBase(item, bone, maxSwingRad, maxTwistRad) {
     const ik = item.ik;
     const baseQ = ik?.boneBase.get(bone)?.base || ik?.restQ.get(bone);
@@ -1266,6 +1322,7 @@ export function createIKManager(ctx) {
 
     const axis = ik?.boneAxisLocal?.get(bone);
     if (axis) {
+      // Project imaginary part onto bone axis -> pure Twist
       const dot = _qRel.x * axis.x + _qRel.y * axis.y + _qRel.z * axis.z;
       _projV.copy(axis).multiplyScalar(dot);
       _qTwist.set(_projV.x, _projV.y, _projV.z, _qRel.w);
@@ -1273,19 +1330,24 @@ export function createIKManager(ctx) {
       if (tLen > 1e-6) _qTwist.divideScalar(tLen);
       else _qTwist.identity();
 
+      // Swing = Rel * Twist^-1
       _qSwing.copy(_qRel).multiply(_qTwist.clone().invert()).normalize();
       if (_qSwing.w < 0) _qSwing.set(-_qSwing.x, -_qSwing.y, -_qSwing.z, -_qSwing.w);
 
+      // Clamp Swing angle
       const swingAng = 2 * Math.acos(THREE.MathUtils.clamp(_qSwing.w, -1, 1));
       if (swingAng > maxSwingRad && swingAng > 1e-5) {
-        _qDelta.identity().slerp(_qSwing, maxSwingRad / swingAng);
+        const t = maxSwingRad / swingAng;
+        _qDelta.identity().slerp(_qSwing, t);
         _qSwing.copy(_qDelta);
       }
 
+      // Clamp Twist angle
       if (_qTwist.w < 0) _qTwist.set(-_qTwist.x, -_qTwist.y, -_qTwist.z, -_qTwist.w);
       const twistAng = 2 * Math.acos(THREE.MathUtils.clamp(_qTwist.w, -1, 1));
       if (twistAng > maxTwistRad && twistAng > 1e-5) {
-        _qDelta.identity().slerp(_qTwist, maxTwistRad / twistAng);
+        const t = maxTwistRad / twistAng;
+        _qDelta.identity().slerp(_qTwist, t);
         _qTwist.copy(_qDelta);
       }
 
@@ -1360,10 +1422,14 @@ export function createIKManager(ctx) {
 
     if (isLeg) {
       const backward = -_toTgt.dot(_charFwd);
-      if (backward > 0.62) _toTgt.addScaledVector(_charFwd, backward - 0.62).normalize();
+      if (backward > 0.62) {
+        _toTgt.addScaledVector(_charFwd, backward - 0.62).normalize();
+      }
     } else {
       const behind = -_toTgt.dot(_charFwd);
-      if (behind > 0.50) _toTgt.addScaledVector(_charFwd, behind - 0.50).normalize();
+      if (behind > 0.50) {
+        _toTgt.addScaledVector(_charFwd, behind - 0.50).normalize();
+      }
     }
 
     if (midHandle && midHandle.weight > 0.01) {
@@ -1417,6 +1483,7 @@ export function createIKManager(ctx) {
     if (_des2.lengthSq() < 1e-6) _des2.copy(_des1);
     else _des2.normalize();
 
+    // Enforce hinge bend only in anatomical direction
     const hingeDot = THREE.MathUtils.clamp(_des1.dot(_des2), -1, 1);
     const bendAxis = _foreLat.crossVectors(_des1, _des2);
     if (bendAxis.dot(_ortho) > 0.05) {
@@ -1427,10 +1494,12 @@ export function createIKManager(ctx) {
 
     const hingeCross = _foreLat.crossVectors(_toTgt, _ortho);
 
+    // 1) Root bone (upperArm / thigh): swing + strict Swing-Twist clamp (NO pretzel shoulder/hip twist!)
     applyWorldSwingToBone(rootBone, _dir1, _des1, limbWeight, hingeCross);
     clampSwingAndTwistFromBase(item, rootBone, isLeg ? 1.50 : 2.05, isLeg ? 0.32 : 0.78);
     commitBoneTransform(rootBone);
 
+    // 2) Mid bone (foreArm / calf): swing + twist alignment to calibrated perpendicular axis
     midBone.getWorldPosition(_vB);
     endBone.getWorldPosition(_vC);
     _dir2.subVectors(_vC, _vB).normalize();
@@ -1477,6 +1546,7 @@ export function createIKManager(ctx) {
     clampSwingAndTwistFromBase(item, midBone, 2.45, isLeg ? 0.18 : 0.78);
     commitBoneTransform(midBone);
 
+    // 3) Keep planted foot flat on the floor (prevents doll-like hovering toes!)
     if (isLeg && !midHandle?.grabbed) {
       const footUpL = ik.footUpLocal?.get(endBone);
       if (footUpL) {
@@ -2346,6 +2416,7 @@ export function createIKManager(ctx) {
     _grip.copy(worldPoint).add(handle.gripOffset);
     handle.target.copy(_grip);
 
+    // Never slide the root when proxy is active; use torso/hip spring lean instead!
     const grabbedBone = handleBone(handle);
     if (grabbedBone?.userData?.ikProxy) {
       const dx = THREE.MathUtils.clamp((_grip.x - item.object.position.x) * 0.15, -0.15 * scale, 0.15 * scale);

@@ -475,59 +475,53 @@ export function createIKManager(ctx) {
   }
 
 
-  // No fake joints. A proxy skeleton never drives the splat, so its handles floated in the
-  // wrong place and grabbing them moved the whole character (the "sliding"). Instead, report
-  // what the engine actually exposes so the real joint hookup can be wired next.
-  function reportVSplatJoints(item, rig) {
-    const ch = item.object.character || null;
-    const arm = ch?.armature || item.object.armature || null;
-    const names = new Set();
-    const seen = new Set();
-    const scan = (node, depth) => {
-      if (!node || typeof node !== 'object' || seen.has(node) || depth > 4) return;
-      if (ArrayBuffer.isView(node)) return; // skip raw splat buffers
-      seen.add(node);
-      if (typeof node.name === 'string' && node.name && node.quaternion) names.add(node.name);
-      for (const key of Object.keys(node)) {
-        const v = node[key];
-        if (Array.isArray(v)) v.slice(0, 200).forEach((e) => scan(e, depth + 1));
-        else if (v && typeof v === 'object') scan(v, depth + 1);
-      }
+  function addVSplatProxyRig(item, rig) {
+    // Some Viggle exports expose a character object but no Three.js bones. Give those
+    // characters a spatial humanoid proxy so grabs/collision are still tangible.
+    const m = rig.map;
+    const bones = [];
+    const addBone = (name, parent, x, y, z) => {
+      const bone = new THREE.Bone();
+      bone.name = name;
+      bone.userData.ikProxy = true;
+      bone.position.set(x, y, z);
+      (parent || item.object).add(bone);
+      bones.push(bone);
+      return bone;
     };
-    scan(ch, 0);
-    scan(arm, 0);
-    const methods = arm
-      ? Object.getOwnPropertyNames(Object.getPrototypeOf(arm)).filter((k) => /joint|bone|rot|skin|pose/i.test(k))
-      : [];
-    const list = [...names];
-    rig.rigSummary = 'No exposed joints: IK unavailable for this character';
-    console.info('[VSPLAT JOINTS]', item.name, { jointLikeNodes: list.slice(0, 40), armatureMethods: methods, hasArmature: !!arm });
-    ctx.onStatus?.(`${item.name}: ${list.length} joints exposed${list.length ? '' : ', IK off for this character'}`);
-  }
-
-  // Measure the splat's real footprint once, so the fallback collision follows the actual shape.
-  // Stored relative to the object origin, divided by its scale, so it survives moves and resizes.
-  function measureSplatBox(item) {
-    const obj = item.object;
-    const box = new THREE.Box3().setFromObject(obj);
-    if (box.isEmpty()) return null;
-    const s = Math.max(0.1, obj.scale.x);
-    const wp = obj.getWorldPosition(new THREE.Vector3());
-    const center = box.getCenter(new THREE.Vector3()).sub(wp).divideScalar(s);
-    const size = box.getSize(new THREE.Vector3()).divideScalar(s);
-    return {
-      center,
-      size,
-      bottomY: (box.min.y - wp.y) / s,
-      topY: (box.max.y - wp.y) / s
-    };
+    const hips = addBone('ikProxyHips', null, 0, 0.88, 0);
+    m.hips = hips;
+    m.spine = addBone('ikProxySpine', hips, 0, 0.18, 0);
+    m.chest = addBone('ikProxyChest', m.spine, 0, 0.22, 0);
+    m.neck = addBone('ikProxyNeck', m.chest, 0, 0.17, 0);
+    m.head = addBone('ikProxyHead', m.neck, 0, 0.14, 0);
+    m.leftShoulder = addBone('ikProxyLeftShoulder', m.chest, -0.17, 0.06, 0);
+    m.leftUpperArm = addBone('ikProxyLeftUpperArm', m.leftShoulder, -0.12, 0, 0);
+    m.leftForeArm = addBone('ikProxyLeftForeArm', m.leftUpperArm, -0.23, 0, 0);
+    m.leftHand = addBone('ikProxyLeftHand', m.leftForeArm, -0.20, 0, 0);
+    m.rightShoulder = addBone('ikProxyRightShoulder', m.chest, 0.17, 0.06, 0);
+    m.rightUpperArm = addBone('ikProxyRightUpperArm', m.rightShoulder, 0.12, 0, 0);
+    m.rightForeArm = addBone('ikProxyRightForeArm', m.rightUpperArm, 0.23, 0, 0);
+    m.rightHand = addBone('ikProxyRightHand', m.rightForeArm, 0.20, 0, 0);
+    m.leftThigh = addBone('ikProxyLeftThigh', hips, -0.10, -0.08, 0);
+    m.leftCalf = addBone('ikProxyLeftCalf', m.leftThigh, 0, -0.40, 0);
+    m.leftFoot = addBone('ikProxyLeftFoot', m.leftCalf, 0, -0.38, 0.04);
+    m.leftToe = addBone('ikProxyLeftToe', m.leftFoot, 0, 0, -0.12);
+    m.rightThigh = addBone('ikProxyRightThigh', hips, 0.10, -0.08, 0);
+    m.rightCalf = addBone('ikProxyRightCalf', m.rightThigh, 0, -0.40, 0);
+    m.rightFoot = addBone('ikProxyRightFoot', m.rightCalf, 0, -0.38, 0.04);
+    m.rightToe = addBone('ikProxyRightToe', m.rightFoot, 0, 0, -0.12);
+    rig.bones.push(...bones);
+    rig.isProxy = true;
+    rig.hasLegs = true;
+    rig.rigSummary = 'Viggle body interaction · proxy rig (no exposed bones)';
+    item.object.updateMatrixWorld(true);
   }
 
   function attachCharacter(item) {
     if (!item || item.ik) return;
     const rig = mapCharacterRig(item.object);
-    const noJoints = item.type === 'VSPLAT' && rig.bones.length === 0;
-    if (noJoints) reportVSplatJoints(item, rig);
+    if (item.type === 'VSPLAT' && rig.bones.length === 0) addVSplatProxyRig(item, rig);
     const { charLocalFwd, headLocalFwd } = calibrateCharacterForwardAxes(item, rig);
 
     const handles = {};
@@ -620,7 +614,6 @@ export function createIKManager(ctx) {
     };
 
     item.ik = ikState;
-    if (noJoints) ikState.bodyBox = measureSplatBox(item);
 
     // Diagnostic & skinning hook for VSPLAT
     if (item.type === 'VSPLAT') {
@@ -1474,7 +1467,6 @@ export function createIKManager(ctx) {
   const _capA = new THREE.Vector3();
   const _capB = new THREE.Vector3();
 
-  const _bbWP = new THREE.Vector3();
   function getCharacterBodyCapsules(item) {
     const out = [];
     if (!item?.ik || !item.object.visible || item.classification !== 'character') return out;
@@ -1507,30 +1499,13 @@ export function createIKManager(ctx) {
     addSeg('rightLeg', m.rightCalf, m.rightFoot, 0.060);
 
     if (out.length === 0) {
-      const bb = item.ik.bodyBox;
-      if (bb) {
-        // Capsule shaped from the splat's measured footprint (no joints available)
-        const wp = item.object.getWorldPosition(_bbWP);
-        const r = Math.max(0.10, 0.30 * Math.min(bb.size.x, bb.size.z)) * s;
-        const cx = wp.x + bb.center.x * s;
-        const cz = wp.z + bb.center.z * s;
-        const bottom = wp.y + bb.bottomY * s;
-        const top = wp.y + bb.topY * s;
-        out.push({
-          item, part: 'torso',
-          a: new THREE.Vector3(cx, bottom + r, cz),
-          b: new THREE.Vector3(cx, Math.max(bottom + r, top - r), cz),
-          r
-        });
-      } else {
-        const p = item.object.position;
-        out.push({
-          item, part: 'torso',
-          a: new THREE.Vector3(p.x, p.y + 0.25 * s, p.z),
-          b: new THREE.Vector3(p.x, p.y + 1.55 * s, p.z),
-          r: 0.24 * s
-        });
-      }
+      const p = item.object.position;
+      out.push({
+        item, part: 'torso',
+        a: new THREE.Vector3(p.x, p.y + 0.25 * s, p.z),
+        b: new THREE.Vector3(p.x, p.y + 1.55 * s, p.z),
+        r: 0.24 * s
+      });
     }
     return out;
   }

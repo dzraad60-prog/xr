@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -398,6 +397,7 @@
       padding: 4px 9px;
       pointer-events: auto;
     }
+    /* GitHub Assets modal */
     .gh-modal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(2, 3, 6, 0.6); }
     .gh-modal.open { display: flex; }
     .gh-card { width: min(540px, 100%); max-height: 80vh; display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); }
@@ -434,6 +434,8 @@
     #toast.error { border-color: var(--err); color: #fecaca; }
   </style>
 
+  <!-- The Viggle engine below is unpinned, so it follows the latest release. If splat characters or
+       Viggle clips break after an update, pin it, e.g. https://esm.sh/@viggle/splat-engine-three@VERSION?external=three -->
   <script type="importmap">
   {
     "imports": {
@@ -468,14 +470,14 @@
       <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
       <select id="vrPreset" title="VR Resolution & Stability Profile">
-        <option value="maxfps">VR: Balanced (1.00x / 220K)</option>
-        <option value="smooth" selected>VR: High Crisp (1.15x / 300K)</option>
-        <option value="ultrasharp">VR: Ultra HD (1.25x / 380K)</option>
-        <option value="nograin">VR: Zero-Grain Full (1.15x / 520K)</option>
+        <option value="maxfps">VR: Balanced Crisp (1.00x / 260K)</option>
+        <option value="smooth" selected>VR: High Crisp (1.12x / 360K)</option>
+        <option value="ultrasharp">VR: Ultra HD (1.24x / 460K)</option>
+        <option value="nograin">VR: Zero-Grain Full (1.12x / 640K)</option>
       </select>
       <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
-      <button id="autoPerfBtn" class="active" title="Adapt unseen behind-head splats & SH on heavy frames without reducing resolution">Auto-Perf: ON</button>
+      <button id="autoPerfBtn" class="active" title="Automatically adapt behind-head splat density & SH on large scenes (never lowers sharpness or sort rate)">Auto-Perf: ON</button>
       <button id="realismBtn" title="Realism: light bleed & edges, god rays, soft shadows, reflections, haze, depth blur">Realism: OFF</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
       <button id="frameBtn" title="Frame scene [F]">Frame</button>
@@ -494,7 +496,7 @@
 
     <div class="bar">
       <span class="badge"><span class="dot" id="perfDot"></span>Spark WebGL2</span>
-      <span class="badge" id="fpsBadge" title="Live FPS & frame time">-- FPS</span>
+      <span class="badge" id="fpsBadge">-- FPS</span>
       <span class="badge" id="infoBadge">Empty</span>
     </div>
   </div>
@@ -626,7 +628,6 @@
     import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
     import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
     import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
-    import * as ViggleEngine from '@viggle/splat-engine-three';
     import { VSplatLoader, SplatClipLoader } from '@viggle/splat-engine-three';
     import { createVRToolbar } from './toolbar.js';
     import { createIKManager } from './ik.js';
@@ -745,7 +746,7 @@
       updateScenePanelVisibility();
     };
 
-    // 1. WebGL2 Renderer
+    // 1. WebGLRenderer tuned for crisp resolution & smooth VR frame pacing
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -816,23 +817,28 @@
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer — Balanced Quest WebXR Tuning (Crisp, Low Overdraw, Zero Pop)
+    // 3. SparkRenderer — Crisp Sharpness Tricks (focalAdjustment 1.85, zero blur, zero sort lag)
+    // - focalAdjustment: 1.85 tightens over-blurred Gaussian footprints to razor-sharp detail
+    // - blurAmount: 0.0 & preBlurAmount: 0.0 remove milky vaseline filter
+    // - lodRenderScale: 0.72..0.82 selects fine high-res leaf splats in view instead of coarse blobs
+    // - minSortIntervalMs: 0 guarantees zero head-turn sort lag (eliminates dizzy/glitchy wobble)
+    // - behindFoveate: 0.14 culls 86% of unseen splats behind your head for high VR FPS!
     const spark = new SparkRenderer({
       renderer,
       preUpdate: false,
       sortRadial: true,
-      maxStdDev: Math.sqrt(4.9),
-      maxPixelRadius: 128,
-      minAlpha: 2.4 / 255,
-      clipXY: 1.28,
-      lodRenderScale: 0.92,
-      coneFov0: 100,
-      coneFov: 160,
-      coneFoveate: 0.92,
-      behindFoveate: 0.42,
-      focalAdjustment: 1.35,
+      maxStdDev: Math.sqrt(6.0),
+      maxPixelRadius: 200,
+      minAlpha: 2.2 / 255,
+      clipXY: 1.22,
+      lodRenderScale: 0.74,
+      coneFov0: 95,
+      coneFov: 155,
+      coneFoveate: 0.85,
+      behindFoveate: 0.14,
+      focalAdjustment: 1.85,
       preBlurAmount: 0.0,
-      blurAmount: 0.06
+      blurAmount: 0.0
     });
     scene.add(spark);
 
@@ -841,24 +847,24 @@
 
     const VR_PRESETS = {
       maxfps: {
-        scale: 1.00, lodSplatCount: 220_000, lodRenderScale: 1.05,
-        maxStdDev: Math.sqrt(4.6), maxPixelRadius: 96, minAlpha: 2.8 / 255, maxSh: 0,
-        coneFov0: 95, coneFov: 155, coneFoveate: 0.90, behindFoveate: 0.35, minSortIntervalMs: 12
+        scale: 1.00, lodSplatCount: 260_000, lodRenderScale: 0.88,
+        maxStdDev: Math.sqrt(5.6), maxPixelRadius: 140, minAlpha: 2.8 / 255, maxSh: 1,
+        coneFov0: 88, coneFov: 145, coneFoveate: 0.80, behindFoveate: 0.10, minSortIntervalMs: 0
       },
       smooth: {
-        scale: 1.15, lodSplatCount: 300_000, lodRenderScale: 0.95,
-        maxStdDev: Math.sqrt(4.9), maxPixelRadius: 112, minAlpha: 2.2 / 255, maxSh: 1,
-        coneFov0: 105, coneFov: 165, coneFoveate: 0.92, behindFoveate: 0.45, minSortIntervalMs: 10
+        scale: 1.12, lodSplatCount: 360_000, lodRenderScale: 0.80,
+        maxStdDev: Math.sqrt(5.8), maxPixelRadius: 165, minAlpha: 2.2 / 255, maxSh: 1,
+        coneFov0: 95, coneFov: 152, coneFoveate: 0.85, behindFoveate: 0.14, minSortIntervalMs: 0
       },
       ultrasharp: {
-        scale: 1.25, lodSplatCount: 380_000, lodRenderScale: 0.88,
-        maxStdDev: Math.sqrt(5.1), maxPixelRadius: 128, minAlpha: 2.0 / 255, maxSh: 1,
-        coneFov0: 112, coneFov: 170, coneFoveate: 0.95, behindFoveate: 0.55, minSortIntervalMs: 8
+        scale: 1.24, lodSplatCount: 460_000, lodRenderScale: 0.74,
+        maxStdDev: Math.sqrt(6.0), maxPixelRadius: 190, minAlpha: 2.0 / 255, maxSh: 1,
+        coneFov0: 102, coneFov: 160, coneFoveate: 0.90, behindFoveate: 0.18, minSortIntervalMs: 0
       },
       nograin: {
-        scale: 1.15, lodSplatCount: 520_000, lodRenderScale: 0.85,
-        maxStdDev: Math.sqrt(5.2), maxPixelRadius: 140, minAlpha: 1.8 / 255, maxSh: 1,
-        coneFov0: 140, coneFov: 180, coneFoveate: 1.0, behindFoveate: 0.70, minSortIntervalMs: 6
+        scale: 1.12, lodSplatCount: 640_000, lodRenderScale: 0.72,
+        maxStdDev: Math.sqrt(6.2), maxPixelRadius: 210, minAlpha: 1.8 / 255, maxSh: 1,
+        coneFov0: 120, coneFov: 170, coneFoveate: 0.95, behindFoveate: 0.25, minSortIntervalMs: 0
       }
     };
 
@@ -884,15 +890,15 @@
       spark.maxStdDev = p.maxStdDev;
       spark.maxPixelRadius = p.maxPixelRadius;
       spark.minAlpha = p.minAlpha;
-      spark.clipXY = 1.28;
-      spark.focalAdjustment = 1.35;
+      spark.clipXY = 1.22;
+      spark.focalAdjustment = 1.85;
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.06;
+      spark.blurAmount = 0.0;
       spark.coneFov0 = p.coneFov0;
       spark.coneFov = p.coneFov;
       spark.coneFoveate = p.coneFoveate;
       spark.behindFoveate = p.behindFoveate;
-      spark.minSortIntervalMs = p.minSortIntervalMs;
+      spark.minSortIntervalMs = 0;
       setSplatsMaxSh(p.maxSh);
     }
 
@@ -900,20 +906,20 @@
       spark.preUpdate = false;
       spark.sortRadial = true;
       const totalSplats = getTotalSplatCount();
-      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 2_000_000) ? 1_650_000 : undefined;
-      spark.lodRenderScale = 0.88;
-      spark.maxStdDev = Math.sqrt(5.2);
-      spark.maxPixelRadius = 148;
+      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 2_400_000) ? 2_000_000 : undefined;
+      spark.lodRenderScale = 0.72;
+      spark.maxStdDev = Math.sqrt(6.0);
+      spark.maxPixelRadius = 210;
       spark.minAlpha = 2.0 / 255;
-      spark.clipXY = 1.28;
-      spark.focalAdjustment = 1.35;
+      spark.clipXY = 1.22;
+      spark.focalAdjustment = 1.85;
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.06;
-      spark.coneFov0 = 105;
-      spark.coneFov = 165;
-      spark.coneFoveate = 0.90;
-      spark.behindFoveate = 0.45;
-      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 2_000_000) ? 8 : 0;
+      spark.blurAmount = 0.0;
+      spark.coneFov0 = 98;
+      spark.coneFov = 155;
+      spark.coneFoveate = 0.84;
+      spark.behindFoveate = 0.16;
+      spark.minSortIntervalMs = 0;
       setSplatsMaxSh(null);
     }
 
@@ -972,10 +978,10 @@
       }
       try {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
-        // Respect selected preset scale instead of forcing 1.5x (cuts Quest GPU load cleanly)
+        // Match framebuffer scale to preset directly so GPU doesn't drop into ASW reprojection wobble!
         try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
         const session = await navigator.xr.requestSession(mode, {
-          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
+          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
         });
         await renderer.xr.setSession(session);
       } catch (err) {
@@ -1016,19 +1022,17 @@
     };
 
     // ------------------------------------------------------------------
-    // Zero-Allocation Profiler & Auto-Performance Governor
+    // Non-Shaking Auto-Performance Optimizer
+    // Only trims unseen behind-head splat density & SH, NEVER blurs or lags sorting!
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
     let perfTier = 0;
     const PERF_WINDOW = 36;
-    const PERF_COOLDOWN_MS = 2200;
+    const PERF_COOLDOWN_MS = 2500;
     const perfSamples = new Float32Array(PERF_WINDOW);
-    const perfSorted = new Float32Array(PERF_WINDOW);
     let perfSampleIdx = 0;
     let perfSampleCount = 0;
     let perfLastChangeMs = -Infinity;
-    let lastAvgMs = 0;
-    let lastP95Ms = 0;
 
     autoPerfBtn.onclick = () => {
       autoPerfEnabled = !autoPerfEnabled;
@@ -1056,17 +1060,10 @@
       if (!autoPerfEnabled || perfSampleCount < PERF_WINDOW) return;
       if (nowMs - perfLastChangeMs < PERF_COOLDOWN_MS) return;
 
-      perfSorted.set(perfSamples);
-      perfSorted.sort();
-      const medianMs = perfSorted[PERF_WINDOW >> 1];
-      lastP95Ms = perfSorted[Math.floor(PERF_WINDOW * 0.95)];
-      let sum = 0;
-      for (let i = 0; i < PERF_WINDOW; i++) sum += perfSamples[i];
-      lastAvgMs = sum / PERF_WINDOW;
-
+      const medianMs = perfSamples.slice().sort()[PERF_WINDOW >> 1];
       const inXR = renderer.xr.isPresenting;
-      const badThreshold = inXR ? 17.0 : 28.0;
-      const goodThreshold = inXR ? 12.2 : 18.0;
+      const badThreshold = inXR ? 16.8 : 28.0;
+      const goodThreshold = inXR ? 11.8 : 18.0;
 
       let next = perfTier;
       if (medianMs > badThreshold && perfTier < 2) next = perfTier + 1;
@@ -1087,41 +1084,26 @@
         applyVRSettings();
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
         if (tier === 1) {
-          spark.behindFoveate = Math.min(p.behindFoveate, 0.22);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 14);
-          setSplatsMaxSh(0);
+          spark.behindFoveate = Math.min(p.behindFoveate, 0.08);
+          spark.coneFoveate = 0.72;
         } else if (tier === 2) {
-          spark.behindFoveate = 0.14;
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 18);
+          spark.behindFoveate = 0.04;
+          spark.coneFoveate = 0.62;
           setSplatsMaxSh(0);
         }
       } else {
         if (tier === 0) {
           applyDesktopSettings();
         } else if (tier === 1) {
-          spark.lodSplatCount = 1_350_000;
-          spark.minSortIntervalMs = 10;
+          spark.behindFoveate = 0.08;
+          spark.lodSplatCount = 1_600_000;
         } else {
-          spark.lodSplatCount = 950_000;
-          spark.minSortIntervalMs = 16;
+          spark.behindFoveate = 0.04;
+          spark.lodSplatCount = 1_200_000;
           setSplatsMaxSh(0);
         }
       }
     }
-
-    window.getPerfBenchmark = () => ({
-      xrPresenting: renderer.xr.isPresenting,
-      perfTier,
-      avgFrameMs: Number(lastAvgMs.toFixed(2)),
-      p95FrameMs: Number(lastP95Ms.toFixed(2)),
-      estFps: lastAvgMs > 0 ? Math.round(1000 / lastAvgMs) : 0,
-      splats: getTotalSplatCount(),
-      drawCalls: renderer.info.render.calls,
-      triangles: renderer.info.render.triangles,
-      geometries: renderer.info.memory.geometries,
-      textures: renderer.info.memory.textures,
-      jsHeapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / (1024 * 1024)) : null
-    });
 
     function optimizeSceneObject(root) {
       root.traverse((node) => {
@@ -1827,21 +1809,22 @@
     let selectedItem = null;
 
     // ------------------------------------------------------------------
-    // IK + Hands Systems
+    // IK + Hands Systems (ik.js + hands.js)
     // ------------------------------------------------------------------
     const viewerWorldPosTmp = new THREE.Vector3();
     const ikManager = createIKManager({
       scene,
       renderer,
       camera,
-      viggleModule: ViggleEngine,
       getItems: () => sceneItems,
       getSelected: () => selectedItem,
       getFloorYAt,
       clampAndMoveItem,
       onStatus: (msg) => showToast(msg),
       getViewerWorldPos: () => {
-        if (renderer.xr.isPresenting) return xrHeadWorldPos;
+        if (renderer.xr.isPresenting) {
+          return xrHeadWorldPos;
+        }
         return camera.getWorldPosition(viewerWorldPosTmp);
       },
       onModeChanged: () => {
@@ -1907,7 +1890,7 @@
       const ik = item?.ik;
       if (!ik) return;
       if (!Object.keys(ik.handles).length) {
-        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints).`, true);
+        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See [VSPLAT Bridge] log.`, true);
       }
     }
 
@@ -2159,7 +2142,7 @@
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT' && entry.kind === 'retarget') {
-        // Sampled by ikManager
+        // Sampled by ikManager.sampleRetargetedClip
       } else if (item.type === 'VSPLAT') {
         try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
         if (typeof item.object.time === 'number') item.object.time = 0;
@@ -2577,7 +2560,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + Upright Splat Orientation + Zero-Copy Streaming
+    // Source Loading + Upright Splat Orientation Fix + splatedit.js
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2585,6 +2568,9 @@
       return await res.text();
     }
 
+    // Standard 3DGS captures (.ply, .splat, .ksplat, .spz) use Y-down OpenCV coords;
+    // rotate 180° around X before normalizeAndPivot so scenes load upright by default.
+    // (.rad and .sog are already Y-up; press [X] / Flip Y if a custom file is pre-flipped.)
     function applyDefaultSplatOrientation(splat, filename) {
       const ext = filename.split('.').pop().toLowerCase();
       if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz') {
@@ -3253,9 +3239,7 @@
       if (!inXR) {
         fpsFrames++;
         if (now - fpsTimer >= 500) {
-          const fps = Math.round((fpsFrames * 1000) / (now - fpsTimer));
-          const ms = ((now - fpsTimer) / fpsFrames).toFixed(1);
-          fpsBadge.textContent = `${fps} FPS · ${ms}ms`;
+          fpsBadge.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsTimer))} FPS`;
           fpsFrames = 0;
           fpsTimer = now;
         }

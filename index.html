@@ -850,28 +850,29 @@
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer — High-Clarity, Fast Quest WebXR Tuning
-    // SparkJS VR sweet spot: maxStdDev=sqrt(5) cuts fragment overdraw ~25%,
-    // focalAdjustment=1.90 + blurAmount=0.28 gives PlayCanvas-sharp anti-aliased detail.
+    // 3. SparkRenderer — Smooth, Sharp, Comfort-First WebXR Tuning
+    const IS_STANDALONE_XR = /OculusBrowser|Quest|Pico|Android/i.test(navigator.userAgent || '');
+
     const spark = new SparkRenderer({
       renderer,
       preUpdate: true,
       sortRadial: true,
       minSortIntervalMs: 0,
-      maxStdDev: Math.sqrt(5.0),
+      maxStdDev: Math.sqrt(4.5),
       maxPixelRadius: 120,
-      minAlpha: 1.5 / 255,
-      clipXY: 1.35,
+      minAlpha: 2.0 / 255,
+      clipXY: 1.30,
       lodSplatCount: 400_000,
-      lodRenderScale: 0.85,
-      coneFov0: 86,
-      coneFov: 142,
-      coneFoveate: 0.85,
-      outsideFoveate: 0.30,
-      behindFoveate: 0.16,
-      focalAdjustment: 1.90,
+      lodRenderScale: 1.05,
+      coneFov0: 100,
+      coneFov: 155,
+      coneFoveate: 0.92,
+      outsideFoveate: 0.42,
+      behindFoveate: 0.22,
+      focalAdjustment: 1.95,
       preBlurAmount: 0.0,
-      blurAmount: 0.28
+      blurAmount: 0.18,
+      pagedExtSplats: true
     });
     scene.add(spark);
 
@@ -879,10 +880,10 @@
     scene.add(contentRoot);
 
     const VR_PRESETS = {
-      maxfps:     { scale: 1.00, foveation: 0.75, maxSh: 1 },
-      smooth:     { scale: 1.05, foveation: 0.65, maxSh: 2 },
-      ultrasharp: { scale: 1.15, foveation: 0.55, maxSh: 2 },
-      nograin:    { scale: 1.25, foveation: 0.45, maxSh: 3 }
+      maxfps:     { scale: IS_STANDALONE_XR ? 0.95 : 1.00, foveation: 0.72, maxSh: 1, minAlpha: 3.5 / 255, lodScale: 1.55 },
+      smooth:     { scale: 1.00, foveation: 0.58, maxSh: 2, minAlpha: 2.5 / 255, lodScale: 1.35 },
+      ultrasharp: { scale: IS_STANDALONE_XR ? 1.08 : 1.15, foveation: 0.48, maxSh: 2, minAlpha: 2.0 / 255, lodScale: 1.20 },
+      nograin:    { scale: IS_STANDALONE_XR ? 1.15 : 1.25, foveation: 0.38, maxSh: 3, minAlpha: 1.5 / 255, lodScale: 1.08 }
     };
 
     let splatBudget = THREE.MathUtils.clamp(parseInt(splatResSlider.value, 10) || 400_000, 350_000, 500_000);
@@ -908,21 +909,21 @@
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
       spark.preUpdate = false;
       spark.sortRadial = true;
-      spark.minSortIntervalMs = 8;
+      spark.minSortIntervalMs = 0;       // Sort every frame in worker -> eliminates head-turn popping & dizziness
       spark.lodSplatCount = splatBudget;
-      spark.lodRenderScale = 0.85;
-      spark.maxStdDev = Math.sqrt(5.0);
-      spark.maxPixelRadius = 112;
-      spark.minAlpha = 1.5 / 255;
-      spark.clipXY = 1.35;
-      spark.focalAdjustment = 1.90;
+      spark.lodRenderScale = p.lodScale; // >= 1.2 avoids wasting budget on sub-pixel shimmer
+      spark.maxStdDev = Math.sqrt(4.5);  // Tighter Gaussian cutoff cuts fillrate overdraw cleanly
+      spark.maxPixelRadius = 88;         // Caps huge close-up splat blobs that stall mobile GPUs
+      spark.minAlpha = p.minAlpha;       // Drops near-invisible splat tails
+      spark.clipXY = 1.24;               // Tighter guardband cuts off-screen rasterization
+      spark.focalAdjustment = 1.95;      // Crisp edges without needle aliasing
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.28;
-      spark.coneFov0 = 86;
-      spark.coneFov = 140;
-      spark.coneFoveate = 0.86;
-      spark.outsideFoveate = 0.28;
-      spark.behindFoveate = 0.14;
+      spark.blurAmount = 0.18;
+      spark.coneFov0 = 100;              // Wide comfort cone avoids peripheral LoD popping when glancing
+      spark.coneFov = 155;
+      spark.coneFoveate = 0.92;
+      spark.outsideFoveate = 0.42;
+      spark.behindFoveate = 0.22;
       setSplatsMaxSh(p.maxSh);
       try { renderer.xr.setFoveation(p.foveation); } catch {}
     }
@@ -932,19 +933,19 @@
       spark.sortRadial = true;
       spark.minSortIntervalMs = 0;
       spark.lodSplatCount = splatBudget;
-      spark.lodRenderScale = 0.82;
-      spark.maxStdDev = Math.sqrt(5.0);
+      spark.lodRenderScale = 1.05;
+      spark.maxStdDev = Math.sqrt(4.5);
       spark.maxPixelRadius = 140;
-      spark.minAlpha = 1.2 / 255;
-      spark.clipXY = 1.40;
-      spark.focalAdjustment = 1.90;
+      spark.minAlpha = 1.5 / 255;
+      spark.clipXY = 1.35;
+      spark.focalAdjustment = 1.95;
       spark.preBlurAmount = 0.0;
-      spark.blurAmount = 0.26;
-      spark.coneFov0 = 94;
-      spark.coneFov = 150;
-      spark.coneFoveate = 0.88;
-      spark.outsideFoveate = 0.36;
-      spark.behindFoveate = 0.22;
+      spark.blurAmount = 0.18;
+      spark.coneFov0 = 104;
+      spark.coneFov = 158;
+      spark.coneFoveate = 0.92;
+      spark.outsideFoveate = 0.44;
+      spark.behindFoveate = 0.24;
       setSplatsMaxSh(null);
     }
     applyDesktopSettings();
@@ -952,11 +953,12 @@
     splatResSlider.oninput = () => {
       splatBudget = THREE.MathUtils.clamp(parseInt(splatResSlider.value, 10) || 400_000, 350_000, 500_000);
       updateSplatBudgetUI();
-      spark.lodSplatCount = splatBudget;
+      if (renderer.xr.isPresenting) applyPerfTier(perfTier);
+      else spark.lodSplatCount = splatBudget;
     };
 
     vrPreset.onchange = () => {
-      if (renderer.xr.isPresenting) applyVRSettings();
+      if (renderer.xr.isPresenting) applyPerfTier(perfTier);
     };
 
     // Bake realistic PMREM environment reflections directly from the loaded splat scene!
@@ -1058,16 +1060,12 @@
     }
 
     renderer.xr.addEventListener('sessionstart', () => {
+      controls.enabled = false;
       gizmoHelper.visible = false;
       camera.near = 0.05;
       camera.far = 600;
       camera.updateProjectionMatrix();
       applyVRSettings();
-      if (!visuals.isEnabled()) {
-        visuals.setEnabled(true);
-        realismBtn.textContent = 'Realism: ON';
-        realismBtn.classList.add('active');
-      }
 
       const spanZ = Math.max(2.0, sceneBounds.max.z - sceneBounds.min.z);
       xrRig.position.set(0, 0, Math.min(2.8, Math.max(1.2, spanZ * 0.26)));
@@ -1081,6 +1079,7 @@
 
     renderer.xr.addEventListener('sessionend', () => {
       activeSessionType = null;
+      controls.enabled = true;
       scene.background = bgColor;
       renderer.setClearAlpha(1);
       xrRig.position.set(0, 0, 0);
@@ -1141,8 +1140,6 @@
       try { renderer.xr.setFramebufferScaleFactor(p.scale); } catch {}
 
       try {
-        // Request EXACTLY the mode selected by the user. Never silently
-        // substitute immersive-ar for immersive-vr (or the reverse).
         const session = await navigator.xr.requestSession(desiredSessionType, {
           optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'layers']
         });
@@ -1190,12 +1187,12 @@
     };
 
     // ------------------------------------------------------------------
-    // Zero-Allocation Profiler & Safe Auto-Performance Governor
+    // Zero-Allocation Profiler & Smooth Auto-Performance Governor
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
     let perfTier = 0;
     const PERF_WINDOW = 36;
-    const PERF_COOLDOWN_MS = 2200;
+    const PERF_COOLDOWN_MS = 2500;
     const perfSamples = new Float32Array(PERF_WINDOW);
     const perfSorted = new Float32Array(PERF_WINDOW);
     let perfSampleIdx = 0;
@@ -1239,8 +1236,10 @@
       lastAvgMs = sum / PERF_WINDOW;
 
       const inXR = renderer.xr.isPresenting;
-      const badThreshold = inXR ? 16.5 : 28.0;
-      const goodThreshold = inXR ? 12.2 : 18.0;
+      const targetHz = (inXR ? renderer.xr.getSession()?.frameRate : 0) || (inXR ? 72 : 60);
+      const budgetMs = 1000 / targetHz;
+      const badThreshold = inXR ? budgetMs * 1.14 : 28.0;
+      const goodThreshold = inXR ? budgetMs * 0.88 : 18.0;
 
       let next = perfTier;
       if (medianMs > badThreshold && perfTier < 2) next = perfTier + 1;
@@ -1261,47 +1260,59 @@
         applyVRSettings();
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
         if (tier === 1) {
-          spark.outsideFoveate = 0.22;
-          spark.behindFoveate = 0.10;
-          spark.maxPixelRadius = 96;
-          try { renderer.xr.setFoveation(Math.min(1.0, p.foveation + 0.15)); } catch {}
+          spark.lodRenderScale = Math.min(2.2, p.lodScale + 0.25);
+          spark.minAlpha = Math.min(5.0 / 255, p.minAlpha + 1.0 / 255);
+          spark.outsideFoveate = 0.36;
+          try { renderer.xr.setFoveation(Math.min(1.0, p.foveation + 0.12)); } catch {}
         } else if (tier === 2) {
-          spark.outsideFoveate = 0.16;
-          spark.behindFoveate = 0.08;
-          spark.maxPixelRadius = 80;
-          setSplatsMaxSh(0);
-          try { renderer.xr.setFoveation(Math.min(1.0, p.foveation + 0.25)); } catch {}
+          spark.lodSplatCount = Math.max(350_000, Math.round(splatBudget * 0.86));
+          spark.lodRenderScale = Math.min(2.6, p.lodScale + 0.45);
+          spark.minAlpha = Math.min(6.0 / 255, p.minAlpha + 1.5 / 255);
+          spark.outsideFoveate = 0.30;
+          spark.behindFoveate = 0.16;
+          try { renderer.xr.setFoveation(Math.min(1.0, p.foveation + 0.22)); } catch {}
         }
       } else {
-        if (tier === 0) {
-          applyDesktopSettings();
-        } else if (tier === 1) {
+        applyDesktopSettings();
+        if (tier === 1) {
+          spark.lodRenderScale = 1.25;
+          spark.outsideFoveate = 0.34;
+        } else if (tier === 2) {
+          spark.lodRenderScale = 1.5;
           spark.outsideFoveate = 0.28;
           spark.behindFoveate = 0.16;
-        } else {
-          spark.outsideFoveate = 0.20;
-          spark.behindFoveate = 0.10;
-          setSplatsMaxSh(0);
         }
       }
     }
 
-    window.getPerfBenchmark = () => ({
-      xrPresenting: renderer.xr.isPresenting,
-      xrDisplayMode,
-      activeSessionType,
-      perfTier,
-      splatBudget,
-      avgFrameMs: Number(lastAvgMs.toFixed(2)),
-      p95FrameMs: Number(lastP95Ms.toFixed(2)),
-      estFps: lastAvgMs > 0 ? Math.round(1000 / lastAvgMs) : 0,
-      splats: getTotalSplatCount(),
-      drawCalls: renderer.info.render.calls,
-      triangles: renderer.info.render.triangles,
-      geometries: renderer.info.memory.geometries,
-      textures: renderer.info.memory.textures,
-      jsHeapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / (1024 * 1024)) : null
-    });
+    window.getPerfBenchmark = () => {
+      const inXR = renderer.xr.isPresenting;
+      const targetHz = (inXR ? renderer.xr.getSession()?.frameRate : 0) || (inXR ? 72 : 60);
+      const splatAssets = sceneItems
+        .filter((it) => it.type === 'SPLAT')
+        .map((it) => ({ name: it.name, splats: it.splats }));
+      return {
+        xrPresenting: inXR,
+        xrDisplayMode,
+        activeSessionType,
+        targetHz,
+        perfTier,
+        splatBudget,
+        effectiveLodCount: spark.lodSplatCount,
+        lodRenderScale: spark.lodRenderScale,
+        minAlpha: spark.minAlpha,
+        avgFrameMs: Number(lastAvgMs.toFixed(2)),
+        p95FrameMs: Number(lastP95Ms.toFixed(2)),
+        estFps: lastAvgMs > 0 ? Math.round(1000 / lastAvgMs) : 0,
+        splats: getTotalSplatCount(),
+        splatAssets,
+        drawCalls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        jsHeapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / (1024 * 1024)) : null
+      };
+    };
 
     function optimizeSceneObject(root) {
       root.traverse((node) => {
@@ -1353,7 +1364,7 @@
     animModeBtn.onclick = () => setAnimMode(!animMode);
 
     // ------------------------------------------------------------------
-    // Scene Bounds + Smooth Floor Height Grid (No Wall Traps!)
+    // Scene Bounds + Smooth Floor Height Grid
     // ------------------------------------------------------------------
     const GRID_N = 64;
     let collisionsEnabled = true;
@@ -1538,7 +1549,6 @@
         });
       }
 
-      // Compute median floor height so noisy outlier splats never spike the floor height
       const validYs = [];
       for (let i = 0; i < GRID_N * GRID_N; i++) {
         if (Number.isFinite(floorArr[i])) validYs.push(floorArr[i]);
@@ -1552,6 +1562,25 @@
           floorArr[i] = baseFloor;
         }
       }
+
+      const smoothed = new Float32Array(GRID_N * GRID_N);
+      for (let gz = 0; gz < GRID_N; gz++) {
+        for (let gx = 0; gx < GRID_N; gx++) {
+          let sum = 0, cnt = 0;
+          for (let dz = -1; dz <= 1; dz++) {
+            const nz = gz + dz;
+            if (nz < 0 || nz >= GRID_N) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = gx + dx;
+              if (nx < 0 || nx >= GRID_N) continue;
+              sum += floorArr[nz * GRID_N + nx];
+              cnt++;
+            }
+          }
+          smoothed[gz * GRID_N + gx] = sum / cnt;
+        }
+      }
+      floorArr.set(smoothed);
       collisionGrid.active = true;
     }
 
@@ -1571,16 +1600,13 @@
       return collisionGrid.floorY[cellAt(x, z).idx];
     }
 
-    // Free X/Z placement inside/outside scene; only applies smooth floor snapping when requested!
     function clampAndMoveItem(item, desiredPos, snapFloor = true) {
       let nx = desiredPos.x;
       let ny = desiredPos.y;
       let nz = desiredPos.z;
 
       if (collisionsEnabled && collisionGrid.active && item.classification !== 'scene') {
-        const floorY = item.classification === 'object'
-          ? collisionGrid.baseFloorY
-          : getFloorYAt(nx, nz);
+        const floorY = getFloorYAt(nx, nz);
 
         if (snapFloor && item.classification === 'character' && Math.abs(ny - floorY) < 0.35) {
           ny = floorY;
@@ -1905,7 +1931,6 @@
         if (Math.abs(activeAudio.playRate - scale) > 0.02) {
           setAudioRateSmoothly(activeAudio, scale);
         }
-        // Keep audio tightly phase-locked to animation even across loops or scrubs
         if (item.clips.length > 0 && dur > 0) {
           const audT = getAudioPlaybackTime(activeAudio);
           let diff = Math.abs(audT - alignedT);
@@ -1978,7 +2003,6 @@
         if (activeClip.audio) disposeAudioEntry(activeClip.audio);
         activeClip.audio = entry;
         activeClip.audio.userPaused = false;
-        // Jump immediately to the animation's exact current timestamp!
         const curT = getItemAnimationTime(selectedItem);
         const startOffset = entry.duration > 0 ? ((curT % entry.duration) + entry.duration) % entry.duration : 0;
         entry.pausedOffset = startOffset;
@@ -2623,6 +2647,11 @@
         }
         disposeObject(item.object);
       }
+      if (splatEnvTex) {
+        if (scene.environment === splatEnvTex) scene.environment = null;
+        splatEnvTex.dispose();
+        splatEnvTex = null;
+      }
       rebuildSceneCollision();
       updateInfoBadge();
       renderScenePanel();
@@ -2862,7 +2891,7 @@
       const isFile = source instanceof File;
       const isRad = filename.toLowerCase().endsWith('.rad');
       const opts = isFile
-        ? { fileBytes: await source.arrayBuffer(), fileName: filename, lod: useLod }
+        ? { fileBytes: await source.arrayBuffer(), fileName: filename, lod: useLod && !isRad }
         : { url: source, lod: useLod && !isRad, paged: isRad };
 
       const splat = new SplatMesh(opts);
@@ -3049,7 +3078,8 @@
 
         if (item.type === 'GLB' && item.clips.length > 0) playItemClip(item, 0);
 
-        if (!renderer.xr.isPresenting) applyDesktopSettings();
+        if (renderer.xr.isPresenting) applyPerfTier(perfTier);
+        else applyDesktopSettings();
         dropzone.classList.remove('empty');
         updateInfoBadge();
         selectItem(item);
@@ -3481,7 +3511,7 @@
 
     renderer.setAnimationLoop((now, xrFrame) => {
       const rawDtMs = now - lastTime;
-      const dt = Math.min(rawDtMs * 0.001, 0.1);
+      const dt = Math.min(rawDtMs * 0.001, 0.05);
       lastTime = now;
       const inXR = renderer.xr.isPresenting;
 
@@ -3594,8 +3624,13 @@
         }
       }
 
-      // 6) Step Rigid-Body Objects + IK, LookAt & Lip-Sync
-      handsSystem.stepObjectPhysics(dt);
+      // 6) Sub-stepped Rigid-Body Physics + IK, LookAt & Lip-Sync
+      const maxPhysStep = 1 / 90;
+      const physSteps = Math.min(4, Math.max(1, Math.ceil(dt / maxPhysStep)));
+      const subDt = dt / physSteps;
+      for (let s = 0; s < physSteps; s++) {
+        handsSystem.stepObjectPhysics(subDt);
+      }
       ikManager.update(dt);
 
       if (selectedItem && lipMeterWrap.style.display === 'block') {

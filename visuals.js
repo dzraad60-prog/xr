@@ -9,21 +9,22 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 const TONE_MAPPING = THREE.AgXToneMapping ?? THREE.ACESFilmicToneMapping;
 const DEFAULT_MAX_EFFECT_PR = 1;
 
-const ENV_LIGHT = 0.65;
-const OBJECT_TINT = 0.65;
-const FOG_DENSITY = 0.03;
+const ENV_LIGHT = 0.72;
+const RIM_LIGHT = 0.36;
+const OBJECT_TINT = 0.55;
+const FOG_DENSITY = 0.016;
 const MAX_SPLAT_SAMPLES = 20000;
 const MAX_MESH_SAMPLES = 400;
 
 const SHADOW_MAP_SIZE = 1024;
 const BLOB_TEX_SIZE = 128;
-const BLOB_MAX_SPAN = 2.5;
+const BLOB_MAX_SPAN = 4.0;
 
 const FRAME_TARGET_MS = 1000 / 60;
 const OVERLOAD_MS = 28;
 const OVERLOAD_SECONDS = 2.5;
-const XR_OVERLOAD_MS = 26;
-const XR_OVERLOAD_SECONDS = 2;
+const XR_OVERLOAD_MS = 24;
+const XR_OVERLOAD_SECONDS = 2.5;
 const SETTLE_SECONDS = 1.5;
 
 const TIERS = [
@@ -86,19 +87,19 @@ const RealismGradeShader = {
     tDiffuse: { value: null },
     resolution: { value: new THREE.Vector2(1, 1) },
     focusUV: { value: new THREE.Vector2(0.5, 0.5) },
-    focusRadius: { value: 0.2 },
-    blurAmount: { value: 0.85 },
+    focusRadius: { value: 0.22 },
+    blurAmount: { value: 0.75 },
     edgeAmount: { value: 0.45 },
-    hazeAmount: { value: 0.14 },
+    hazeAmount: { value: 0.10 },
     hazeColor: { value: new THREE.Color(0.55, 0.62, 0.72) },
     tint: { value: new THREE.Color(1, 1, 1) },
     tintAmount: { value: 0.12 },
-    vignette: { value: 0.32 },
-    contrast: { value: 1.04 },
-    saturation: { value: 1.0 },
-    grain: { value: 0.06 },
-    chroma: { value: 0.002 },
-    distortion: { value: 0.04 },
+    vignette: { value: 0.28 },
+    contrast: { value: 1.05 },
+    saturation: { value: 1.04 },
+    grain: { value: 0.008 },
+    chroma: { value: 0.0015 },
+    distortion: { value: 0.03 },
     micro: { value: 0.25 },
     time: { value: 0.0 }
   },
@@ -197,18 +198,14 @@ const RealismGradeShader = {
   `
 };
 
-// WebXR-native clip-space overlay: renders per eye over each XR viewport.
-// Delivers crisp 35mm film grain, radial vignette, atmospheric haze, and color grading.
-const XRFilmOverlayShader = {
+// Grain-free WebXR optical lens atmosphere: subtle depth haze, color-matched rim tint, and soft vignette.
+const XRAtmosphereShader = {
   uniforms: {
-    time: { value: 0 },
-    grainAmount: { value: 0.14 },
-    grainSize: { value: 2.0 },
-    vignetteAmount: { value: 0.45 },
-    hazeAmount: { value: 0.10 },
+    vignetteAmount: { value: 0.26 },
+    hazeAmount: { value: 0.045 },
     hazeColor: { value: new THREE.Color(0.55, 0.62, 0.72) },
-    gradeColor: { value: new THREE.Color(1.0, 0.96, 0.90) },
-    gradeAmount: { value: 0.07 }
+    gradeColor: { value: new THREE.Color(1.0, 0.97, 0.92) },
+    gradeAmount: { value: 0.04 }
   },
   vertexShader: `
     varying vec2 vNdc;
@@ -218,9 +215,6 @@ const XRFilmOverlayShader = {
     }
   `,
   fragmentShader: `
-    uniform float time;
-    uniform float grainAmount;
-    uniform float grainSize;
     uniform float vignetteAmount;
     uniform float hazeAmount;
     uniform vec3 hazeColor;
@@ -228,17 +222,10 @@ const XRFilmOverlayShader = {
     uniform float gradeAmount;
     varying vec2 vNdc;
 
-    float hash12(vec2 p) {
-      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-      p3 += dot(p3, p3.yzx + 33.33);
-      return fract((p3.x + p3.y) * p3.z);
-    }
-
     void main() {
       float r = length(vNdc);
 
-      // 1. Soft environmental haze + warm/cool color grade
-      float h = hazeAmount * smoothstep(0.15, 1.25, r);
+      float h = hazeAmount * smoothstep(0.25, 1.35, r);
       vec3 col = hazeColor;
       float a = h;
 
@@ -249,37 +236,21 @@ const XRFilmOverlayShader = {
         a = aGradeOut;
       }
 
-      // 2. Per-eye radial vignette
-      float vig = smoothstep(0.45, 1.32, r) * vignetteAmount;
-      float aVigOut = a + vig * (1.0 - a);
-      if (aVigOut > 1e-4) {
-        col = (col * a * (1.0 - vig)) / aVigOut;
-        a = aVigOut;
-      }
-
-      // 3. True 24fps film grain (both bright & dark grain specks)
-      float fr = floor(time * 24.0);
-      vec2 cell = floor(gl_FragCoord.xy / max(1.0, grainSize));
-      float n1 = hash12(cell + vec2(mod(fr * 17.31, 997.0), mod(fr * 7.13, 613.0)));
-      float n2 = hash12(cell * 1.37 + vec2(mod(fr * 11.7, 503.0), mod(fr * 19.3, 811.0)));
-      float g = (n1 + n2) * 0.5 - 0.5;
-      float ga = clamp(abs(g) * 2.0 * grainAmount, 0.0, 0.45);
-      vec3 gCol = g >= 0.0 ? vec3(0.98, 0.97, 0.95) : vec3(0.02, 0.02, 0.03);
-
-      float aOut = a + ga * (1.0 - a);
+      float vig = smoothstep(0.55, 1.38, r) * vignetteAmount;
+      float aOut = a + vig * (1.0 - a);
       if (aOut < 1e-4) discard;
-      vec3 finalCol = (col * a * (1.0 - ga) + gCol * ga) / aOut;
-      gl_FragColor = vec4(finalCol, clamp(aOut, 0.0, 0.85));
+      vec3 finalCol = (col * a * (1.0 - vig)) / aOut;
+      gl_FragColor = vec4(finalCol, clamp(aOut, 0.0, 0.75));
     }
   `
 };
 
-// Pure additive world-space sun halo & volumetric streaks (never affects alpha or darkens scene).
+// WebXR Additive Light Bleed + Volumetric God Rays Dome (renders natively in both eyes).
 const XRSunGlowShader = {
   uniforms: {
     time: { value: 0 },
     sunWorld: { value: new THREE.Vector3(0.4, 0.8, 0.3).normalize() },
-    sunColor: { value: new THREE.Color(1.0, 0.92, 0.75) },
+    sunColor: { value: new THREE.Color(1.0, 0.94, 0.82) },
     sunAmount: { value: 0 }
   },
   vertexShader: `
@@ -307,15 +278,23 @@ const XRSunGlowShader = {
     void main() {
       if (sunAmount <= 0.001) discard;
       vec3 w = normalize(vWorldDir);
-      float sd = dot(w, sunWorld);
-      if (sd <= 0.0) discard;
+      float sd = max(dot(w, sunWorld), 0.0);
+      if (sd <= 0.001) discard;
+
+      // Wide atmospheric light bleed + optical Mie halo + solar core
+      float bleed = pow(sd, 4.0) * 0.14 + pow(sd, 24.0) * 0.28 + pow(sd, 120.0) * 0.85;
+
+      // Volumetric crepuscular god rays
       vec3 upv = abs(sunWorld.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
       vec3 u = normalize(cross(sunWorld, upv));
       vec3 v = cross(sunWorld, u);
       float an = atan(dot(w, v), dot(w, u));
-      float streak = 0.5 + 1.0 * vnoise(an * 7.0 + time * 0.04) * vnoise(an * 3.0 - time * 0.03);
-      float glow = pow(sd, 90.0) * 1.1 + pow(sd, 10.0) * 0.32 * streak + pow(sd, 3.0) * 0.07;
-      gl_FragColor = vec4(sunColor * glow * sunAmount, 1.0);
+      float ray1 = vnoise(an * 8.0 + time * 0.06);
+      float ray2 = vnoise(an * 17.0 - time * 0.04);
+      float rays = smoothstep(0.15, 0.95, ray1 * 0.65 + ray2 * 0.35);
+      float godRayBand = pow(sd, 5.0) * rays * 0.34;
+
+      gl_FragColor = vec4(sunColor * (bleed + godRayBand) * sunAmount, 1.0);
     }
   `
 };
@@ -512,7 +491,9 @@ export function createVisuals(ctx) {
   let envTex = null;
   let envBuilt = null;
   let blobTex = null;
+  let glowTex = null;
   const ownEnvMats = new Set();
+  const glowEntries = [];
 
   let tier = 0;
   let xrTier = 0;
@@ -536,6 +517,7 @@ export function createVisuals(ctx) {
   let envRetries = 0;
   let envTimer = 0;
   let hemi = null;
+  let rimFillLight = null;
   let ownFog = null;
   const smallItems = new Set();
   const tintColor = new THREE.Color(1, 1, 1);
@@ -550,6 +532,7 @@ export function createVisuals(ctx) {
   const blobs = new Map();
   const matBackup = new Map();
   const meshBackup = new Map();
+  const texBackup = new Map();
 
   const lightDir = dirLight.position.clone().normalize();
 
@@ -564,7 +547,6 @@ export function createVisuals(ctx) {
   const white = new THREE.Color(1, 1, 1);
 
   let lastItems = [];
-  let blobTimer = 0;
   let shadowOn = false;
 
   function setMode(next) {
@@ -720,7 +702,7 @@ export function createVisuals(ctx) {
     const gnd = new THREE.Color(0, 0, 0);
     let found = false;
     scene.traverse((n) => {
-      if (n === hemi || n === dirLight) return;
+      if (n === hemi || n === dirLight || n === rimFillLight) return;
       if (n.isAmbientLight) { amb.add(cA.copy(n.color).multiplyScalar(n.intensity)); found = true; }
       else if (n.isHemisphereLight) {
         sky.add(cA.copy(n.color).multiplyScalar(n.intensity));
@@ -779,10 +761,9 @@ export function createVisuals(ctx) {
       v.fromBufferAttribute(pos, i).normalize();
       const t = THREE.MathUtils.smoothstep(v.y, -0.25, 0.35);
       c.copy(env.ground).lerp(env.sky, t);
-      if (env.sunConf > 0.05) {
-        const sp = Math.pow(Math.max(v.dot(env.sunDir), 0), 48) * 6 * env.sunConf;
-        c.r += env.sun.r * sp; c.g += env.sun.g * sp; c.b += env.sun.b * sp;
-      }
+      const sunAmt = env.sunConf > 0.05 ? env.sunConf : 0.45;
+      const sp = Math.pow(Math.max(v.dot(env.sunDir), 0), 48) * 6 * sunAmt;
+      c.r += env.sun.r * sp; c.g += env.sun.g * sp; c.b += env.sun.b * sp;
       col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -791,6 +772,7 @@ export function createVisuals(ctx) {
   }
 
   function rebuildEnvMap(env) {
+    // Preserve the real 360° splat-baked reflection map (spark.renderEnvMap) when present
     if (scene.environment && (!env.valid || !env.texture)) {
       envRT?.dispose();
       envRT = null;
@@ -874,12 +856,19 @@ export function createVisuals(ctx) {
       }
     }
     if (hemi) hemi.visible = valid;
+    if (rimFillLight) rimFillLight.visible = true;
 
     if (valid) {
       const peak = Math.max(cur.sky.r, cur.sky.g, cur.sky.b, cur.ground.r, cur.ground.g, cur.ground.b, 1e-3);
       hemi.color.copy(cur.sky).multiplyScalar(1 / peak);
       hemi.groundColor.copy(cur.ground).multiplyScalar(1 / peak);
       hemi.intensity = Math.PI * ENV_LIGHT * THREE.MathUtils.clamp(0.45 + 1.3 * cur.lum, 0.45, 1.05);
+
+      if (rimFillLight) {
+        rimFillLight.color.copy(cur.sky).lerp(white, 0.35);
+        rimFillLight.intensity = RIM_LIGHT * THREE.MathUtils.clamp(0.5 + cur.lum, 0.45, 1.15);
+        rimFillLight.position.copy(lightDir).multiplyScalar(-8).setY(4.5);
+      }
 
       peakNormalize(cur.sunConf > 0.25 ? cur.sun : cur.ambient, cA);
       cB.copy(saved.dirColor).multiply(cA);
@@ -891,10 +880,14 @@ export function createVisuals(ctx) {
       }
 
       peakNormalize(cur.ambient, cA);
-      const exposure = THREE.MathUtils.clamp(0.75 + cur.lum * 1.1, 0.75, 1.0);
+      const exposure = THREE.MathUtils.clamp(0.80 + cur.lum * 0.9, 0.80, 1.02);
       tintColor.copy(white).lerp(cA, OBJECT_TINT).multiplyScalar(exposure);
     } else {
       dirLight.color.copy(saved.dirColor);
+      if (rimFillLight) {
+        rimFillLight.color.setHex(0xdbeafe);
+        rimFillLight.intensity = RIM_LIGHT;
+      }
       tintColor.copy(white);
     }
     setObjectTint(false);
@@ -982,7 +975,7 @@ export function createVisuals(ctx) {
     const want = meshCount > 0 && (!inXR || xrTier === 0);
     setShadowMaps(want);
     renderer.shadowMap.autoUpdate = !inXR;
-    if (inXR && want && xrFrame++ % 3 === 0) renderer.shadowMap.needsUpdate = true;
+    if (inXR && want && xrFrame++ % 2 === 0) renderer.shadowMap.needsUpdate = true;
   }
 
   function fitShadowToContent() {
@@ -1007,9 +1000,66 @@ export function createVisuals(ctx) {
     renderer.shadowMap.needsUpdate = true;
   }
 
+  function getGlowTexture() {
+    if (glowTex) return glowTex;
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const g = c.getContext('2d');
+    const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grd.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+    grd.addColorStop(0.18, 'rgba(255,255,255,0.65)');
+    grd.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+    grd.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 128, 128);
+    glowTex = new THREE.CanvasTexture(c);
+    return glowTex;
+  }
+
+  function clearGlowSprites() {
+    for (const entry of glowEntries) {
+      entry.sprite.removeFromParent();
+      entry.sprite.material.dispose();
+    }
+    glowEntries.length = 0;
+  }
+
+  function addGlowHalo(parent, localPos, color, scale, opacity) {
+    const mat = new THREE.SpriteMaterial({
+      map: getGlowTexture(),
+      color: color.clone(),
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(localPos);
+    sprite.scale.setScalar(scale);
+    sprite.renderOrder = 2;
+    sprite.raycast = () => {};
+    parent.add(sprite);
+    glowEntries.push({ sprite });
+  }
+
   function applyMaterialState(on) {
     if (on && !envTex) rebuildEnvMap(tgt);
     if (on) meshCount = 0;
+    clearGlowSprites();
+
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4);
+
+    if (on) {
+      scene.traverse((node) => {
+        if ((node.isPointLight || node.isSpotLight) && node.intensity > 0.15) {
+          addGlowHalo(node, tmpA.set(0, 0, 0), node.color, 0.75, Math.min(0.75, 0.35 * node.intensity));
+        }
+      });
+    }
+
     contentRoot.traverse((node) => {
       if (!node.isMesh || isSplatLike(node)) return;
       if (on) {
@@ -1030,24 +1080,93 @@ export function createVisuals(ctx) {
       for (const mat of mats) {
         if (!mat || !mat.isMeshStandardMaterial) continue;
         if (on) {
-          if (!matBackup.has(mat)) matBackup.set(mat, { envMap: mat.envMap, envMapIntensity: mat.envMapIntensity });
+          if (!matBackup.has(mat)) {
+            matBackup.set(mat, {
+              envMap: mat.envMap,
+              envMapIntensity: mat.envMapIntensity,
+              roughness: mat.roughness,
+              aoMapIntensity: mat.aoMapIntensity,
+              normalScale: mat.normalScale ? mat.normalScale.clone() : null,
+              clearcoat: mat.clearcoat,
+              clearcoatRoughness: mat.clearcoatRoughness,
+              specularIntensity: mat.specularIntensity
+            });
+          }
           if (!mat.envMap || ownEnvMats.has(mat)) {
             const needsCompile = !mat.envMap;
             mat.envMap = envTex;
-            mat.envMapIntensity = 1.25;
+            mat.envMapIntensity = 1.45;
             ownEnvMats.add(mat);
             if (needsCompile) mat.needsUpdate = true;
+          } else {
+            mat.envMapIntensity = Math.max(mat.envMapIntensity ?? 1.0, 1.35);
           }
-        } else if (matBackup.has(mat)) {
-          const b = matBackup.get(mat);
-          mat.envMap = b.envMap;
-          mat.envMapIntensity = b.envMapIntensity;
-          mat.needsUpdate = true;
-          matBackup.delete(mat);
-          ownEnvMats.delete(mat);
+
+          if (mat.normalScale && !mat.normalScale.equals(tmpSize.set(0, 0))) {
+            const bNS = matBackup.get(mat).normalScale;
+            if (bNS) mat.normalScale.set(Math.min(2.0, bNS.x * 1.35), Math.min(2.0, bNS.y * 1.35));
+          }
+          if (mat.aoMap) {
+            mat.aoMapIntensity = Math.min(1.8, (matBackup.get(mat).aoMapIntensity ?? 1.0) * 1.25);
+          }
+          if (!mat.roughnessMap && mat.roughness > 0.78) {
+            mat.roughness = 0.72;
+          }
+          if (mat.isMeshPhysicalMaterial) {
+            mat.specularIntensity = Math.max(mat.specularIntensity ?? 1.0, 1.15);
+            if (mat.metalness > 0.35 || mat.roughness < 0.35) {
+              mat.clearcoat = Math.max(mat.clearcoat ?? 0, 0.25);
+              mat.clearcoatRoughness = Math.min(mat.clearcoatRoughness ?? 0.3, 0.22);
+            }
+          }
+
+          // Sharpen material maps for grazing angles in VR
+          const maps = [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.emissiveMap];
+          for (const tex of maps) {
+            if (tex && tex.isTexture) {
+              if (!texBackup.has(tex)) texBackup.set(tex, tex.anisotropy);
+              if (tex.anisotropy < maxAniso) {
+                tex.anisotropy = maxAniso;
+                tex.needsUpdate = true;
+              }
+            }
+          }
+
+          // Additive light bleed on bright emissive materials
+          if (mat.emissive && mat.emissiveIntensity > 0.35 && lumOf(mat.emissive) > 0.18 && node.geometry) {
+            if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+            const c = node.geometry.boundingBox.getCenter(tmpA);
+            const sz = node.geometry.boundingBox.getSize(tmpB).length();
+            addGlowHalo(node, c, mat.emissive, THREE.MathUtils.clamp(sz * 0.9, 0.28, 1.8), 0.55);
+          }
+        } else {
+          if (matBackup.has(mat)) {
+            const b = matBackup.get(mat);
+            mat.envMap = b.envMap;
+            mat.envMapIntensity = b.envMapIntensity;
+            mat.roughness = b.roughness;
+            mat.aoMapIntensity = b.aoMapIntensity;
+            if (b.normalScale && mat.normalScale) mat.normalScale.copy(b.normalScale);
+            if (mat.isMeshPhysicalMaterial) {
+              if (b.clearcoat !== undefined) mat.clearcoat = b.clearcoat;
+              if (b.clearcoatRoughness !== undefined) mat.clearcoatRoughness = b.clearcoatRoughness;
+              if (b.specularIntensity !== undefined) mat.specularIntensity = b.specularIntensity;
+            }
+            mat.needsUpdate = true;
+            matBackup.delete(mat);
+            ownEnvMats.delete(mat);
+          }
         }
       }
     });
+
+    if (!on) {
+      for (const [tex, origAniso] of texBackup) {
+        tex.anisotropy = origAniso;
+        tex.needsUpdate = true;
+      }
+      texBackup.clear();
+    }
   }
 
   function getBlobTexture() {
@@ -1057,8 +1176,8 @@ export function createVisuals(ctx) {
     c.height = BLOB_TEX_SIZE;
     const g = c.getContext('2d');
     const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-    grd.addColorStop(0.0, 'rgba(0,0,0,0.95)');
-    grd.addColorStop(0.45, 'rgba(0,0,0,0.55)');
+    grd.addColorStop(0.0, 'rgba(0,0,0,0.92)');
+    grd.addColorStop(0.45, 'rgba(0,0,0,0.48)');
     grd.addColorStop(1.0, 'rgba(0,0,0,0)');
     g.fillStyle = grd;
     g.fillRect(0, 0, BLOB_TEX_SIZE, BLOB_TEX_SIZE);
@@ -1073,7 +1192,7 @@ export function createVisuals(ctx) {
         map: getBlobTexture(),
         color: 0x000000,
         transparent: true,
-        opacity: 0.6,
+        opacity: 0.65,
         depthWrite: false
       });
       m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
@@ -1105,32 +1224,43 @@ export function createVisuals(ctx) {
         if (m) m.visible = false;
         continue;
       }
-      const sx = Math.max(0.08, tmpBox.max.x - tmpBox.min.x) * 1.15;
-      const sz = Math.max(0.08, tmpBox.max.z - tmpBox.min.z) * 1.15;
-      if (sx > BLOB_MAX_SPAN || sz > BLOB_MAX_SPAN) {
+      const sx = Math.max(0.10, tmpBox.max.x - tmpBox.min.x) * 1.25;
+      const sz = Math.max(0.10, tmpBox.max.z - tmpBox.min.z) * 1.25;
+      if (sx > BLOB_MAX_SPAN || sz > BLOB_MAX_SPAN || item.classification === 'scene') {
         const m = blobs.get(item);
         if (m) m.visible = false;
         continue;
       }
       smallItems.add(item);
+
+      const cx = (tmpBox.min.x + tmpBox.max.x) * 0.5;
+      const cz = (tmpBox.min.z + tmpBox.max.z) * 0.5;
+      const floorY = ctx.getFloorYAt ? ctx.getFloorYAt(cx, cz) : tmpBox.min.y;
+      const heightAboveFloor = Math.max(0, tmpBox.min.y - floorY);
+      const heightFade = THREE.MathUtils.clamp(1.0 - heightAboveFloor / 2.2, 0.0, 1.0);
+
       const m = getBlob(item);
-      m.visible = true;
-      m.material.opacity = THREE.MathUtils.clamp(0.38 + cur.lum * 1.2, 0.38, 0.72);
+      m.visible = heightFade > 0.02;
+      if (!m.visible) continue;
+
+      const spread = 1.0 + heightAboveFloor * 0.45;
+      const shift = Math.min(0.45, heightAboveFloor * 0.25);
+      m.material.opacity = THREE.MathUtils.clamp(0.45 + cur.lum * 1.15, 0.45, 0.78) * heightFade;
       m.position.set(
-        (tmpBox.min.x + tmpBox.max.x) * 0.5,
-        tmpBox.min.y + 0.004,
-        (tmpBox.min.z + tmpBox.max.z) * 0.5
+        cx - lightDir.x * shift,
+        floorY + 0.006,
+        cz - lightDir.z * shift
       );
-      m.scale.set(sx, sz, 1);
+      m.scale.set(sx * spread, sz * spread, 1);
     }
   }
 
   function ensureXROverlay() {
     if (!xrOverlay) {
       xrOverlayMat = new THREE.ShaderMaterial({
-        uniforms: THREE.UniformsUtils.clone(XRFilmOverlayShader.uniforms),
-        vertexShader: XRFilmOverlayShader.vertexShader,
-        fragmentShader: XRFilmOverlayShader.fragmentShader,
+        uniforms: THREE.UniformsUtils.clone(XRAtmosphereShader.uniforms),
+        vertexShader: XRAtmosphereShader.vertexShader,
+        fragmentShader: XRAtmosphereShader.fragmentShader,
         transparent: true,
         depthTest: false,
         depthWrite: false,
@@ -1178,41 +1308,33 @@ export function createVisuals(ctx) {
     const inXR = renderer.xr.isPresenting;
     const isPassthrough = inXR && scene.background === null;
 
-    xrOverlay.visible = true;
-    const u = xrOverlayMat.uniforms;
-    u.time.value = timeSec;
-    u.grainAmount.value = isPassthrough ? 0.08 : 0.14;
-    u.grainSize.value = inXR ? 2.0 : 1.5;
-    u.vignetteAmount.value = isPassthrough ? 0.0 : 0.45;
-    u.hazeAmount.value = isPassthrough ? 0.0 : 0.10;
-    u.gradeAmount.value = isPassthrough ? 0.0 : 0.07;
+    xrOverlay.visible = !isPassthrough;
+    if (xrOverlay.visible) {
+      const u = xrOverlayMat.uniforms;
+      u.vignetteAmount.value = 0.26;
+      u.hazeAmount.value = 0.045;
+      u.gradeAmount.value = 0.04;
+    }
 
-    sunSphere.visible = !isPassthrough;
-    if (sunSphere.visible) {
-      if (ctx.getViewerWorldPos) {
-        sunSphere.position.copy(ctx.getViewerWorldPos());
-      } else {
-        const viewCamera = inXR ? renderer.xr.getCamera(camera) : camera;
-        viewCamera.getWorldPosition(sunSphere.position);
-      }
-      sunSphere.scale.setScalar(THREE.MathUtils.clamp(camera.far * 0.4, 2, 30));
+    sunSphere.visible = true;
+    if (ctx.getViewerWorldPos) {
+      sunSphere.position.copy(ctx.getViewerWorldPos());
+    } else {
+      const viewCamera = inXR ? renderer.xr.getCamera(camera) : camera;
+      viewCamera.getWorldPosition(sunSphere.position);
+    }
+    sunSphere.scale.setScalar(THREE.MathUtils.clamp(camera.far * 0.4, 2, 30));
 
-      const su = sunSphereMat.uniforms;
-      su.time.value = timeSec;
-      const useSun = tgt.valid && (cur.sunConf > 0.05 || tgt.source === 'scene content' || tgt.source === 'scene lights');
-      if (useSun) {
-        const dir = cur.sunConf > 0.05 ? cur.sunDir : lightDir;
-        su.sunWorld.value.copy(dir).normalize();
-        if (cur.sunConf > 0.05) {
-          peakNormalize(cur.sun, su.sunColor.value);
-          su.sunAmount.value = cur.sunConf * 0.85;
-        } else {
-          su.sunColor.value.setRGB(1.0, 0.94, 0.82);
-          su.sunAmount.value = 0.45;
-        }
-      } else {
-        su.sunAmount.value = 0;
-      }
+    const su = sunSphereMat.uniforms;
+    su.time.value = timeSec;
+    const dir = (tgt.valid && cur.sunConf > 0.05) ? cur.sunDir : lightDir;
+    su.sunWorld.value.copy(dir).normalize();
+    if (tgt.valid && cur.sunConf > 0.05) {
+      peakNormalize(cur.sun, su.sunColor.value);
+      su.sunAmount.value = (isPassthrough ? 0.28 : 0.85) * cur.sunConf;
+    } else {
+      su.sunColor.value.setRGB(1.0, 0.94, 0.82);
+      su.sunAmount.value = isPassthrough ? 0.22 : 0.65;
     }
   }
 
@@ -1340,21 +1462,16 @@ export function createVisuals(ctx) {
     }
   }
 
-  function pollItems(dt) {
-    blobTimer -= dt;
+  function pollItems() {
     const list = items();
-    const changed = itemsChanged(list);
-    if (changed) {
+    if (itemsChanged(list)) {
       lastItems = list.slice();
       envDirty = true;
       envRetries = 0;
       applyMaterialState(true);
       fitShadowToContent();
     }
-    if (changed || blobTimer <= 0) {
-      blobTimer = 0.25;
-      refreshBlobs();
-    }
+    refreshBlobs();
   }
 
   function captureRenderer() {
@@ -1368,6 +1485,7 @@ export function createVisuals(ctx) {
       castShadow: dirLight.castShadow,
       mapW: dirLight.shadow.mapSize.x,
       mapH: dirLight.shadow.mapSize.y,
+      shadowRadius: dirLight.shadow.radius,
       bias: dirLight.shadow.bias,
       normalBias: dirLight.shadow.normalBias,
       lightPos: dirLight.position.clone(),
@@ -1387,6 +1505,7 @@ export function createVisuals(ctx) {
     renderer.shadowMap.needsUpdate = true;
     dirLight.castShadow = saved.castShadow;
     dirLight.shadow.mapSize.set(saved.mapW, saved.mapH);
+    dirLight.shadow.radius = saved.shadowRadius;
     dirLight.shadow.bias = saved.bias;
     dirLight.shadow.normalBias = saved.normalBias;
     dirLight.position.copy(saved.lightPos);
@@ -1414,8 +1533,9 @@ export function createVisuals(ctx) {
         scene.add(dirLight.target);
         addedTarget = true;
       }
-      renderer.shadowMap.type = THREE.PCFShadowMap;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       dirLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+      dirLight.shadow.radius = 2.5;
       dirLight.shadow.bias = -0.0004;
       dirLight.shadow.normalBias = 0.02;
       lightDir.copy(saved.lightPos).sub(saved.targetPos).normalize();
@@ -1423,6 +1543,11 @@ export function createVisuals(ctx) {
       hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 0);
       hemi.visible = false;
       scene.add(hemi);
+
+      rimFillLight = new THREE.DirectionalLight(0xdbeafe, RIM_LIGHT);
+      rimFillLight.position.copy(lightDir).multiplyScalar(-8).setY(4.5);
+      scene.add(rimFillLight);
+
       if (!scene.fog) {
         ownFog = new THREE.FogExp2(0x8c9eb8, FOG_DENSITY);
         scene.fog = ownFog;
@@ -1445,7 +1570,6 @@ export function createVisuals(ctx) {
       applyMaterialState(true);
       fitShadowToContent();
       blobGroup.visible = true;
-      blobTimer = 0;
       refreshBlobs();
       applyEnvironment(0);
       setObjectTint(true);
@@ -1453,6 +1577,7 @@ export function createVisuals(ctx) {
       dropComposer();
       hideXROverlay();
       disposeXROverlay();
+      clearGlowSprites();
       restoreTints();
       setShadowMaps(false);
       applyMaterialState(false);
@@ -1461,6 +1586,11 @@ export function createVisuals(ctx) {
         scene.remove(hemi);
         hemi.dispose?.();
         hemi = null;
+      }
+      if (rimFillLight) {
+        scene.remove(rimFillLight);
+        rimFillLight.dispose?.();
+        rimFillLight = null;
       }
       restoreRenderer();
       setMode('off');
@@ -1483,18 +1613,18 @@ export function createVisuals(ctx) {
       xrTier = 0;
     }
     timeSec += dt;
-    pollItems(dt);
+    pollItems();
     updateEnv(dt);
     updateShadowMode(inXR);
 
     if (inXR || composerFailed) {
       if (inXR) adaptXR(dt);
       updateXROverlay();
-      setMode(inXR ? 'headset (grain + vignette + grade)' : 'direct (grain + vignette + grade)');
+      setMode(inXR ? 'headset (light bleed + god rays + PBR + shadows)' : 'direct (light bleed + god rays + PBR + shadows)');
       const prevTM = renderer.toneMapping;
       const prevExp = renderer.toneMappingExposure;
       renderer.toneMapping = TONE_MAPPING;
-      renderer.toneMappingExposure = 1.08;
+      renderer.toneMappingExposure = 1.12;
       try {
         renderer.render(scene, camera);
       } finally {
@@ -1517,11 +1647,11 @@ export function createVisuals(ctx) {
       renderer.toneMappingExposure = 1.0;
       composer.render(dt);
     } catch (err) {
-      console.error('[visuals] post-processing failed, falling back to XR overlay:', err);
+      console.error('[visuals] post-processing failed, falling back to WebXR realism:', err);
       composerFailed = true;
       dropComposer();
       renderer.toneMapping = TONE_MAPPING;
-      renderer.toneMappingExposure = 1.08;
+      renderer.toneMappingExposure = 1.12;
       updateXROverlay();
       renderer.render(scene, camera);
     } finally {
@@ -1565,6 +1695,7 @@ export function createVisuals(ctx) {
       objectTint: objectTintKind,
       objectsTinted: smallItems.size,
       shadowCastingMeshes: meshCount,
+      glowHalos: glowEntries.length,
       fog: !!ownFog
     };
   }
@@ -1575,6 +1706,7 @@ export function createVisuals(ctx) {
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
     dropComposer();
     disposeXROverlay();
+    clearGlowSprites();
     for (const m of blobs.values()) {
       m.geometry.dispose();
       m.material.dispose();
@@ -1582,6 +1714,8 @@ export function createVisuals(ctx) {
     blobs.clear();
     blobTex?.dispose();
     blobTex = null;
+    glowTex?.dispose();
+    glowTex = null;
     envRT?.dispose();
     envRT = null;
     envTex = null;

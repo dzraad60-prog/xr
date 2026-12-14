@@ -819,7 +819,10 @@ export function createHandsSystem(ctx) {
   function applyContactPhysics(item, hit, vHand, handDelta, compliance, dt, gentleGrab = false) {
     if (item.isHeld) return hit.pen;
     const intoObj = hit.normal.clone().negate();
-    const effCompliance = gentleGrab ? Math.min(compliance, 0.38) : compliance;
+    // While the hand is closing slowly to grasp, the object must stay put (like a real
+    // grasp). The old cap let it be shoved 38% of every penetration, so it slid away
+    // before the fingers could wrap it.
+    const effCompliance = gentleGrab ? Math.min(compliance, 0.10) : compliance;
     const pushAmt = hit.pen * effCompliance;
     item.object.position.addScaledVector(intoObj, pushAmt);
 
@@ -841,7 +844,7 @@ export function createHandsSystem(ctx) {
       if (vHandInto > vObjInto) {
         const restitution = (!gentleGrab && vHandInto > 0.9) ? 0.22 * effCompliance : 0.0;
         const targetV = vHandInto * (1.0 + restitution);
-        const dv = Math.min(8.5, (targetV - vObjInto) * Math.min(1.0, effCompliance * (gentleGrab ? 0.45 : 1.12)));
+        const dv = Math.min(8.5, (targetV - vObjInto) * Math.min(1.0, effCompliance * (gentleGrab ? 0.12 : 1.12)));
         if (dv > 0.004) {
           p.vel.addScaledVector(intoObj, dv);
           addObjectSpin(item, hit.point, intoObj.clone().multiplyScalar(dv));
@@ -1631,9 +1634,12 @@ export function createHandsSystem(ctx) {
         getPadList('pinky', 'pinky-finger-tip')
       ];
 
+      // Collision keeps pads ~12mm off the surface, so grasp tests need matching slop
+      // or a resisted touch never registers as a grasp (object just gets pushed away).
+      const GRAB_SLOP = 0.014;
       const testGroup = (pts, rad, item) => {
         for (let i = pts.length - 1; i >= 0; i--) {
-          if (testObjectContactFast(pts[i], rad, item, hitTmp, true)) return hitTmp.normal.clone();
+          if (testObjectContactFast(pts[i], rad + GRAB_SLOP, item, hitTmp, true)) return hitTmp.normal.clone();
         }
         return null;
       };
@@ -1647,7 +1653,7 @@ export function createHandsSystem(ctx) {
         item.object.getWorldPosition(_cWPos);
         if (rp.palmCenter.distanceToSquared(_cWPos) > (col.broadR + 0.22) ** 2) continue;
 
-        const palmHit = testObjectContactFast(rp.palmCenter, 0.042, item, hitTmp, true) ? hitTmp.normal.clone() : null;
+        const palmHit = testObjectContactFast(rp.palmCenter, 0.042 + GRAB_SLOP, item, hitTmp, true) ? hitTmp.normal.clone() : null;
         const thumbHit = testGroup(thumbPts, 0.022, item);
         const indexHit = testGroup(indexPts, 0.020, item);
 
@@ -1666,7 +1672,7 @@ export function createHandsSystem(ctx) {
           const tTip = thumbPts[thumbPts.length - 1];
           const iTip = indexPts[indexPts.length - 1];
           const pinchMid = tTip.clone().add(iTip).multiplyScalar(0.5);
-          if (tTip.distanceTo(iTip) < 0.054 && testObjectContactFast(pinchMid, 0.030, item, hitTmp, true)) {
+          if (tTip.distanceTo(iTip) < 0.054 && testObjectContactFast(pinchMid, 0.030 + GRAB_SLOP, item, hitTmp, true)) {
             precisionPinch = true;
           }
         }

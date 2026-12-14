@@ -436,6 +436,8 @@
     #toast.error { border-color: var(--err); color: #fecaca; }
   </style>
 
+  <!-- The Viggle engine below is unpinned, so it follows the latest release. If splat characters or
+       Viggle clips break after an update, pin it, e.g. https://esm.sh/@viggle/splat-engine-three@VERSION?external=three -->
   <script type="importmap">
   {
     "imports": {
@@ -1855,6 +1857,15 @@
       syncModeButtonsUI();
     };
 
+    // Tell the user right away when a character has no usable limb joints for IK
+    function reportIkRig(item) {
+      const ik = item?.ik;
+      if (!ik) return;
+      if (!Object.keys(ik.handles).length) {
+        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See the [VSPLAT Bridge] console log.`, true);
+      }
+    }
+
     function setItemClassification(item, cls) {
       if (!item || !['object', 'character', 'scene'].includes(cls)) return;
       const prev = item.classification;
@@ -1864,6 +1875,7 @@
 
       if (cls === 'character') {
         ikManager.attachCharacter(item);
+        reportIkRig(item);
       } else {
         ikManager.detachCharacter(item);
       }
@@ -2102,7 +2114,8 @@
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT') {
-        item.object.play(entry.clip);
+        // Ask the engine to loop; a non-looping clip freezes on its last frame (static pose)
+        try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
         if (typeof item.object.time === 'number') item.object.time = 0;
       } else if (item.type === 'GLB') {
         if (!item.mixer) item.mixer = new THREE.AnimationMixer(item.object);
@@ -2659,6 +2672,7 @@
 
         if (classification === 'character') {
           ikManager.attachCharacter(item);
+          reportIkRig(item);
           const charCount = sceneItems.filter((x) => x.classification === 'character').length - 1;
           const spot = findSpawnSpotNearCenter(charCount);
           finalObj.position.copy(spot);
@@ -3107,6 +3121,11 @@
               }
             } else {
               item.object.update(scale > 0 ? dt * scale : 0);
+              // Safety net: wrap the clock so the clip keeps playing instead of holding the last pose
+              const clipDur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
+              if (scale > 0 && clipDur > 0 && typeof item.object.time === 'number' && item.object.time >= clipDur) {
+                try { item.object.time %= clipDur; } catch {}
+              }
             }
           } else {
             try { item.object.update(0); } catch {}

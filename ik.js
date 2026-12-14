@@ -350,7 +350,15 @@ export function createIKManager(ctx) {
     const ik = item.ik;
     if (!obj || !ik) return;
 
-    for (const b of ik.rig.bones) {
+    // Splat characters: only push bones IK changed; if none changed, leave the engine alone
+    const isSplat = item.type === 'VSPLAT';
+    let bonesToPush = ik.rig.bones;
+    if (isSplat) {
+      bonesToPush = ik.rig.bones.filter((b) => dirtyBones.has(b));
+      if (!bonesToPush.length) return;
+    }
+
+    for (const b of bonesToPush) {
       if (b.matrixAutoUpdate === false && typeof b.updateMatrix === 'function') {
         b.updateMatrix();
       }
@@ -358,7 +366,7 @@ export function createIKManager(ctx) {
     }
     obj.updateMatrixWorld(true);
 
-    for (const b of ik.rig.bones) {
+    for (const b of bonesToPush) {
       syncBoneToEngineRecords(item, b);
     }
 
@@ -368,7 +376,7 @@ export function createIKManager(ctx) {
       const arm = ch.armature || obj.armature;
       if (arm) {
         if (typeof arm.setJointRotation === 'function' || typeof arm.setLocalRotation === 'function') {
-          for (const b of ik.rig.bones) {
+          for (const b of bonesToPush) {
             try { arm.setJointRotation?.(b.name, b.quaternion); } catch {}
             try { arm.setLocalRotation?.(b.name, b.quaternion); } catch {}
           }
@@ -402,6 +410,10 @@ export function createIKManager(ctx) {
           try { target[fn](); } catch {}
         }
       }
+    }
+
+    if (isSplat) {
+      for (const b of bonesToPush) dirtyBones.delete(b);
     }
   }
 
@@ -650,7 +662,13 @@ export function createIKManager(ctx) {
     _charRight.crossVectors(_up, _charFwd).normalize();
   }
 
+  // Bones IK actually modified since the last engine push. For splat characters the
+  // engine owns the animation, so only these may be written back; pushing every bone
+  // every frame overwrote the playing clip with stale rest-pose values (static pose).
+  const dirtyBones = new Set();
+
   function commitBoneTransform(bone) {
+    dirtyBones.add(bone);
     if (bone.matrixAutoUpdate === false && typeof bone.updateMatrix === 'function') {
       bone.updateMatrix();
     }

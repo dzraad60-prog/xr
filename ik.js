@@ -1,12 +1,10 @@
 import * as THREE from 'three';
 
 /**
- * Character IK (Arms, Elbows, Knees, Feet, Head, Hips),
- * Singularity-Free Non-Twisting Limb Solver, Separate Part Springs,
- * Balance Recovery Stepping, Direct Hand Pull/Lift & Relax,
- * Viewer Look-At, & Facial Lip-Sync
- * - Supports Viggle VSPLAT (SplatCharacter + character.armature) & GLB
- * - Animation runs FIRST so base animation stays prioritized
+ * Character IK (Arms, Clavicles, Elbows, Knees, Feet, Head, Neck, Spine, Hips),
+ * Singularity-Free Non-Twisting Limb Solver, Calibrated Forearm Roll Limiter,
+ * Separate Part Springs, Balance Recovery Stepping, Floor-Aligned Feet,
+ * Direct Hand Pull/Lift & Relax, Smooth Viewer Look-At, & Facial Lip-Sync
  */
 export function createIKManager(ctx) {
   const {
@@ -79,7 +77,7 @@ export function createIKManager(ctx) {
     const skeletons = new Set();
     const boneTextures = new Set();
     const skinTargets = new Set();
-    const engineBoneLinks = new Map(); // Object3D bone -> array of internal engine bone/joint records
+    const engineBoneLinks = new Map();
     const visitedObjs = new Set();
 
     const addNode = (b, forceName = null) => {
@@ -104,7 +102,7 @@ export function createIKManager(ctx) {
     const addCollection = (col) => {
       if (!col) return;
       if (Array.isArray(col)) {
-        col.forEach((b, idx) => {
+        col.forEach((b) => {
           const added = addNode(b);
           if (!added && b && typeof b === 'object' && (b.name || b.id)) {
             linkEngineBone(b.name || b.id, b);
@@ -116,7 +114,7 @@ export function createIKManager(ctx) {
         col.forEach((b) => addNode(b));
       } else if (col instanceof Map) {
         col.forEach((b, k) => {
-          const added = addNode(b, String(k));
+          addNode(b, String(k));
           if (b && typeof b === 'object') linkEngineBone(String(k), b);
         });
       } else if (typeof col === 'object') {
@@ -352,14 +350,10 @@ export function createIKManager(ctx) {
     const ik = item.ik;
     if (!obj || !ik) return;
 
-    // Splat characters: only push bones IK changed; if none changed, leave the engine alone
     const isSplat = item.type === 'VSPLAT';
-    if (!isSplat || ik.rig.isProxy) return; // GLB uses native skinning; proxy rigs only move the root
-    let bonesToPush = ik.rig.bones;
-    if (isSplat) {
-      bonesToPush = ik.rig.bones.filter((b) => dirtyBones.has(b));
-      if (!bonesToPush.length) return;
-    }
+    if (!isSplat || ik.rig.isProxy) return;
+    const bonesToPush = ik.rig.bones.filter((b) => dirtyBones.has(b));
+    if (!bonesToPush.length) return;
 
     for (const b of bonesToPush) {
       if (b.matrixAutoUpdate === false && typeof b.updateMatrix === 'function') {
@@ -373,7 +367,6 @@ export function createIKManager(ctx) {
       syncBoneToEngineRecords(item, b);
     }
 
-    // If SplatCharacter has character.armature, sync pose & trigger skinning
     const ch = obj.character;
     if (ch) {
       const arm = ch.armature || obj.armature;
@@ -415,9 +408,7 @@ export function createIKManager(ctx) {
       }
     }
 
-    if (isSplat) {
-      for (const b of bonesToPush) dirtyBones.delete(b);
-    }
+    for (const b of bonesToPush) dirtyBones.delete(b);
   }
 
   const _calA = new THREE.Vector3();
@@ -426,11 +417,13 @@ export function createIKManager(ctx) {
   const _calRight = new THREE.Vector3();
   const _calUp = new THREE.Vector3(0, 1, 0);
   const _calQ = new THREE.Quaternion();
+  const _calDir = new THREE.Vector3();
+  const _calRef = new THREE.Vector3();
 
-  function calibrateCharacterForwardAxes(item, rig) {
+  function calibrateCharacterAxes(item, rig) {
     item.object.updateMatrixWorld(true);
     const m = rig.map;
-    let fwdWorld = new THREE.Vector3(0, 0, 1);
+    const fwdWorld = new THREE.Vector3(0, 0, 1);
 
     if (m.leftUpperArm && m.rightUpperArm) {
       m.leftUpperArm.getWorldPosition(_calA);
@@ -471,13 +464,62 @@ export function createIKManager(ctx) {
       headLocalFwd = fwdWorld.clone().applyQuaternion(_calQ.clone().invert()).normalize();
     }
 
-    return { charLocalFwd, headLocalFwd };
+    // Calibrate rest forearm dorsal axis in bone-local space (works for any rig convention)
+    const calForeDorsal = (foreBone, handBone) => {
+      if (!foreBone || !handBone) return new THREE.Vector3(0, 0, 1);
+      foreBone.getWorldPosition(_calA);
+      handBone.getWorldPosition(_calB);
+      _calDir.subVectors(_calB, _calA);
+      if (_calDir.lengthSq() < 1e-6) return new THREE.Vector3(0, 0, 1);
+      _calDir.normalize();
+      _calRef.copy(Math.abs(_calDir.y) < 0.88 ? _calUp : fwdWorld);
+      _calRef.addScaledVector(_calDir, -_calRef.dot(_calDir)).normalize();
+      foreBone.getWorldQuaternion(_calQ);
+      return _calRef.clone().applyQuaternion(_calQ.invert()).normalize();
+    };
+
+    const foreDorsalL = calForeDorsal(m.leftForeArm, m.leftHand);
+    const foreDorsalR = calForeDorsal(m.rightForeArm, m.rightHand);
+
+    // Calibrate foot-sole up & forward vectors in foot-local space for natural floor contact
+    const calFootFrame = (footBone, toeBone) => {
+      if (!footBone) return { upLocal: new THREE.Vector3(0, 1, 0), fwdLocal: new THREE.Vector3(0, 0, 1) };
+      footBone.getWorldQuaternion(_calQ);
+      const invQ = _calQ.clone().invert();
+      const upLocal = _calUp.clone().applyQuaternion(invQ).normalize();
+      let worldFwd = fwdWorld.clone();
+      if (toeBone) {
+        footBone.getWorldPosition(_calA);
+        toeBone.getWorldPosition(_calB);
+        _calDir.subVectors(_calB, _calA).setY(0);
+        if (_calDir.lengthSq() > 1e-5) worldFwd = _calDir.normalize();
+      }
+      const fwdLocal = worldFwd.clone().applyQuaternion(invQ).normalize();
+      return { upLocal, fwdLocal };
+    };
+
+    const footFrameL = calFootFrame(m.leftFoot, m.leftToe);
+    const footFrameR = calFootFrame(m.rightFoot, m.rightToe);
+
+    // Calibrate rest clavicle direction in world & bone-local space
+    const calClavDir = (clavBone, upperBone) => {
+      if (!clavBone || !upperBone) return null;
+      clavBone.getWorldPosition(_calA);
+      upperBone.getWorldPosition(_calB);
+      _calDir.subVectors(_calB, _calA);
+      if (_calDir.lengthSq() < 1e-6) return null;
+      _calDir.normalize();
+      clavBone.getWorldQuaternion(_calQ);
+      return _calDir.clone().applyQuaternion(_calQ.invert()).normalize();
+    };
+
+    const clavDirL = calClavDir(m.leftShoulder, m.leftUpperArm);
+    const clavDirR = calClavDir(m.rightShoulder, m.rightUpperArm);
+
+    return { charLocalFwd, headLocalFwd, foreDorsalL, foreDorsalR, footFrameL, footFrameR, clavDirL, clavDirR };
   }
 
-
   function addVSplatProxyRig(item, rig) {
-    // Some Viggle exports expose a character object but no Three.js bones. Give those
-    // characters a spatial humanoid proxy so grabs/collision are still tangible.
     const m = rig.map;
     const bones = [];
     const addBone = (name, parent, x, y, z) => {
@@ -522,7 +564,7 @@ export function createIKManager(ctx) {
     if (!item || item.ik) return;
     const rig = mapCharacterRig(item.object);
     if (item.type === 'VSPLAT' && rig.bones.length === 0) addVSplatProxyRig(item, rig);
-    const { charLocalFwd, headLocalFwd } = calibrateCharacterForwardAxes(item, rig);
+    const cal = calibrateCharacterAxes(item, rig);
 
     const handles = {};
     if (rig.map.leftUpperArm && rig.map.leftForeArm && rig.map.leftHand) {
@@ -548,31 +590,36 @@ export function createIKManager(ctx) {
       rig,
       rigSummary: rig.rigSummary,
       handles,
-      charLocalFwd,
-      headLocalFwd,
+      charLocalFwd: cal.charLocalFwd,
+      headLocalFwd: cal.headLocalFwd,
+      foreDorsalL: cal.foreDorsalL,
+      foreDorsalR: cal.foreDorsalR,
+      footFrameL: cal.footFrameL,
+      footFrameR: cal.footFrameR,
+      clavDirL: cal.clavDirL,
+      clavDirR: cal.clavDirR,
       speech: { open: 0, wide: 0, pucker: 0, energy: 0 },
       animActive: false,
 
-      // Separate per-body-part springs (so head, torso, arms, legs react independently!)
-      headSpring: { disp: new THREE.Vector3(), vel: new THREE.Vector3() }, // x=yawOffset, y=pitchOffset, z=rollOffset
-      torsoSpring: { disp: new THREE.Vector3(), vel: new THREE.Vector3() }, // x=leanFwd, y=twistYaw, z=leanSide
+      headSpring: { disp: new THREE.Vector3(), vel: new THREE.Vector3() },
+      torsoSpring: { disp: new THREE.Vector3(), vel: new THREE.Vector3() },
       torsoPullLean: new THREE.Vector2(0, 0),
+      torsoPullYaw: 0,
       hipDisp: new THREE.Vector2(0, 0),
       hipVel: new THREE.Vector2(0, 0),
       liftOffsetY: 0,
       liftVelY: 0,
 
-      // Smoothed arm elbow poles (eliminates sudden pole snapping!)
+      smoothedLookDir: new THREE.Vector3(),
+      hasLookDir: false,
       smoothedPoleL: new THREE.Vector3(),
       smoothedPoleR: new THREE.Vector3(),
       hasPoleL: false,
       hasPoleR: false,
 
-      // Clamped forearm twist state (never candy-wrapper twists!)
       prevForeRoll: { left: 0, right: 0 },
       hasForeRoll: { left: false, right: false },
 
-      // Natural balance recovery step state (step back when shoved or over-pulled!)
       pushAccum: new THREE.Vector2(0, 0),
       lastStepMs: 0,
       lastStepSide: 'right',
@@ -590,7 +637,6 @@ export function createIKManager(ctx) {
 
       handTouchTimer: { left: 0, right: 0 },
       kneeTouchTimer: { left: 0, right: 0 },
-      // Anchored touch targets: where a limb first made contact + clamped drift
       touchAnchor: {
         leftArm: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false },
         rightArm: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false },
@@ -598,6 +644,7 @@ export function createIKManager(ctx) {
         rightLeg: { anchor: new THREE.Vector3(), offset: new THREE.Vector3(), live: false }
       },
 
+      idleTime: Math.random() * 6.28,
       blinkTimer: 1.5 + Math.random() * 2.5,
       blinkAmount: 0,
       talkPhase: Math.random() * 6.28,
@@ -615,24 +662,9 @@ export function createIKManager(ctx) {
 
     item.ik = ikState;
 
-    // Diagnostic & skinning hook for VSPLAT
     if (item.type === 'VSPLAT') {
       const obj = item.object;
       const ch = obj.character;
-      const arm = ch?.armature || obj.armature;
-      const protoMethods = (o) => o ? Object.getOwnPropertyNames(Object.getPrototypeOf(o)).filter((k) => typeof o[k] === 'function' && k !== 'constructor') : [];
-      console.log('[VSPLAT Bridge]', item.name, {
-        objKeys: Object.keys(obj),
-        objMethods: protoMethods(obj),
-        charKeys: ch ? Object.keys(ch) : null,
-        charMethods: protoMethods(ch),
-        armKeys: arm ? Object.keys(arm) : null,
-        armMethods: protoMethods(arm),
-        bonesFound: rig.bones.length,
-        skeletons: rig.skeletons.length,
-        boneTextures: rig.boneTextures.length
-      });
-
       if (ch && typeof ch.skin === 'function' && !ch._ikHooked) {
         const origSkin = ch.skin.bind(ch);
         ch._ikHooked = true;
@@ -677,7 +709,7 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 3. Singularity-Free 2-Bone Limb Solver + Forearm Roll Clamp
+  // 3. Singularity-Free 2-Bone Limb Solver, Clavicle Assist & Floor Foot Align
   // ------------------------------------------------------------------
   const _vA = new THREE.Vector3();
   const _vB = new THREE.Vector3();
@@ -709,6 +741,12 @@ export function createIKManager(ctx) {
   const _foreLat = new THREE.Vector3();
   const _foreRefUp = new THREE.Vector3();
   const _foreActualUp = new THREE.Vector3();
+  const _clavCurDir = new THREE.Vector3();
+  const _clavTgtDir = new THREE.Vector3();
+  const _footCurUp = new THREE.Vector3();
+  const _footCurFwd = new THREE.Vector3();
+  const _footDesiredFwd = new THREE.Vector3();
+  const _torsoLeanVec = new THREE.Vector3();
 
   function getCharacterAxes(item) {
     const ik = item.ik;
@@ -719,9 +757,6 @@ export function createIKManager(ctx) {
     _charRight.crossVectors(_up, _charFwd).normalize();
   }
 
-  // Bones IK actually modified since the last engine push. For splat characters the
-  // engine owns the animation, so only these may be written back; pushing every bone
-  // every frame overwrote the playing clip with stale rest-pose values (static pose).
   const dirtyBones = new Set();
 
   function commitBoneTransform(bone) {
@@ -730,8 +765,6 @@ export function createIKManager(ctx) {
       bone.updateMatrix();
     }
     bone.matrixWorldNeedsUpdate = true;
-    // World matrices are resolved lazily (getWorldPosition walks the ancestors) and once per frame
-    // by the object's own updateMatrixWorld, so no per-bone subtree update here.
   }
 
   function signedAngleAround(vFrom, vTo, axis) {
@@ -762,7 +795,62 @@ export function createIKManager(ctx) {
     commitBoneTransform(bone);
   }
 
-  // Singularity-free 2-bone solver: never twists arms unnaturally, smooths elbow pole!
+  function applyWorldAxisTwistToBone(bone, worldAxis, angleRad) {
+    if (!bone || Math.abs(angleRad) < 1e-4) return;
+    bone.getWorldQuaternion(_qWorld);
+    _qDelta.setFromAxisAngle(worldAxis, angleRad);
+    _qWorld.premultiply(_qDelta);
+    if (bone.parent) {
+      bone.parent.getWorldQuaternion(_qParent);
+      bone.quaternion.copy(_qParent).invert().multiply(_qWorld);
+    } else {
+      bone.quaternion.copy(_qWorld);
+    }
+    commitBoneTransform(bone);
+  }
+
+  // Natural clavicle shrug/protraction so reaching overhead or forward looks anatomical
+  function solveClavicleAssist(item, clavBone, upperBone, clavLocalDir, endTargetWorld, limbWeight) {
+    if (!clavBone || !upperBone || !clavLocalDir || limbWeight <= 0.02) return;
+    clavBone.getWorldPosition(_vA);
+    upperBone.getWorldPosition(_vB);
+    _clavCurDir.subVectors(_vB, _vA);
+    if (_clavCurDir.lengthSq() < 1e-6) return;
+    _clavCurDir.normalize();
+
+    _clavTgtDir.subVectors(endTargetWorld, _vA);
+    const dist = _clavTgtDir.length();
+    if (dist < 0.08) return;
+    _clavTgtDir.divideScalar(dist);
+
+    // Clavicle follows ~26% of overhead lift & forward reach (capped cleanly)
+    const upLift = THREE.MathUtils.clamp((_clavTgtDir.y - 0.05) * 0.34, -0.08, 0.28);
+    const fwdReach = THREE.MathUtils.clamp(_clavTgtDir.dot(_charFwd) * 0.22, -0.06, 0.22);
+    _vD.copy(_clavCurDir)
+      .addScaledVector(_up, upLift)
+      .addScaledVector(_charFwd, fwdReach)
+      .normalize();
+
+    applyWorldSwingToBone(clavBone, _clavCurDir, _vD, limbWeight * 0.65);
+  }
+
+  function alignFootToFloor(footBone, footFrame, floorNormal, charFwd, weight) {
+    if (!footBone || !footFrame || weight <= 0.01) return;
+    footBone.getWorldQuaternion(_qWorld);
+    _footCurUp.copy(footFrame.upLocal).applyQuaternion(_qWorld).normalize();
+    applyWorldSwingToBone(footBone, _footCurUp, floorNormal, weight * 0.85);
+
+    footBone.getWorldQuaternion(_qWorld);
+    _footCurFwd.copy(footFrame.fwdLocal).applyQuaternion(_qWorld).setY(0);
+    if (_footCurFwd.lengthSq() > 1e-5) {
+      _footCurFwd.normalize();
+      _footDesiredFwd.copy(charFwd).setY(0).normalize();
+      const yawDiff = THREE.MathUtils.clamp(signedAngleAround(_footCurFwd, _footDesiredFwd, _up), -0.45, 0.45);
+      applyWorldAxisTwistToBone(footBone, _up, yawDiff * weight * 0.35);
+    }
+  }
+
+  // Singularity-free 2-bone solver with calibrated forearm roll & adaptive elbow pole
   function solveTwoBoneLimb(item, rootBone, midBone, endBone, endTargetWorld, limbWeight, midHandle, isLeg, isLeft, dt = 0.016) {
     if (!rootBone || !midBone || !endBone || limbWeight <= 0.005) return;
     const ik = item.ik;
@@ -778,8 +866,8 @@ export function createIKManager(ctx) {
     _dir1.subVectors(_vB, _vA).normalize();
     _dir2.subVectors(_vC, _vB).normalize();
 
-    const maxReach = (L1 + L2) * 0.990;
-    const minReach = Math.abs(L1 - L2) + 0.045;
+    const maxReach = (L1 + L2) * 0.992;
+    const minReach = Math.abs(L1 - L2) + 0.042;
     const rawDist = _vA.distanceTo(endTargetWorld);
     const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach);
 
@@ -795,12 +883,14 @@ export function createIKManager(ctx) {
       _vD.copy(_charFwd).multiplyScalar(0.92).addScaledVector(_charRight, sideSign * 0.16).normalize();
       _pole.copy(_dir1).lerp(_vD, 0.72).normalize();
     } else {
-      // Anatomical elbow pole: smoothly adapts for overhead / cross-body / low reaches
+      // Anatomical elbow pole: adapts smoothly for overhead, low, & cross-chest reaches
       const relY = endTargetWorld.y - _vA.y;
-      const overheadBlend = THREE.MathUtils.clamp(relY / (L1 + L2) * 0.8, 0, 1);
-      const outAmt = 0.48;
-      const downAmt = THREE.MathUtils.lerp(-0.74, -0.18, overheadBlend);
-      const backAmt = THREE.MathUtils.lerp(-0.52, 0.16, overheadBlend);
+      const overheadBlend = THREE.MathUtils.clamp((relY / (L1 + L2) + 0.1) * 0.85, 0, 1);
+      const crossChest = THREE.MathUtils.clamp(-_toTgt.dot(_charRight) * sideSign, 0, 1);
+      const outAmt = THREE.MathUtils.lerp(0.50, 0.78, Math.max(overheadBlend * 0.5, crossChest * 0.65));
+      const downAmt = THREE.MathUtils.lerp(-0.78, -0.22, overheadBlend);
+      const backAmt = THREE.MathUtils.lerp(-0.50, 0.14, overheadBlend);
+
       _vD.copy(_charRight).multiplyScalar(sideSign * outAmt)
         .addScaledVector(_up, downAmt)
         .addScaledVector(_charFwd, backAmt)
@@ -812,12 +902,13 @@ export function createIKManager(ctx) {
         smPole.copy(_vD);
         if (isLeft) ik.hasPoleL = true; else ik.hasPoleR = true;
       } else {
-        smPole.lerp(_vD, 1 - Math.exp(-12 * dt)).normalize();
+        // Fast 18 Hz filter: smooths out pole transitions with no noticeable lag
+        smPole.lerp(_vD, 1 - Math.exp(-18 * dt)).normalize();
       }
       _pole.copy(smPole);
     }
 
-    // Singularity-free Gram-Schmidt orthogonalization (prevents sudden 180° elbow flip!)
+    // Singularity-free Gram-Schmidt orthogonalization
     _ortho.copy(_pole).addScaledVector(_toTgt, -_pole.dot(_toTgt));
     const orthoLenSq = _ortho.lengthSq();
     if (orthoLenSq < 0.09) {
@@ -849,46 +940,40 @@ export function createIKManager(ctx) {
     _dir2.subVectors(_vC, _vB).normalize();
     applyWorldSwingToBone(midBone, _dir2, _des2, limbWeight);
 
-    // Forearm-relative twist limiter for arms (prevents unnatural candy-wrapper twisting!)
+    // Calibrated forearm twist limiter (uses rig-calibrated dorsal axis, never assumes world +Y)
     if (!isLeg) {
       const sideKey = isLeft ? 'left' : 'right';
+      const dorsalLocal = isLeft ? ik.foreDorsalL : ik.foreDorsalR;
       _foreLat.crossVectors(_toTgt, _ortho);
-      if (_foreLat.lengthSq() > 1e-5) {
+      if (dorsalLocal && _foreLat.lengthSq() > 1e-5) {
         _foreLat.normalize();
-        _foreRefUp.crossVectors(_foreLat, _des2).normalize();
-        midBone.getWorldQuaternion(_qWorld);
-        _foreActualUp.copy(_up).applyQuaternion(_qWorld).normalize();
-        const MAX_FORE_ROLL = 1.05;
-        const rawRoll = THREE.MathUtils.clamp(signedAngleAround(_foreRefUp, _foreActualUp, _des2), -MAX_FORE_ROLL, MAX_FORE_ROLL);
-        let smoothRoll = rawRoll;
-        if (ik.hasForeRoll[sideKey]) {
-          const prevR = ik.prevForeRoll[sideKey];
-          const stepDelta = THREE.MathUtils.clamp(rawRoll - prevR, -0.14, 0.14);
-          smoothRoll = THREE.MathUtils.clamp(prevR + stepDelta * (1 - Math.exp(-12 * dt)), -MAX_FORE_ROLL, MAX_FORE_ROLL);
-        }
-        ik.prevForeRoll[sideKey] = smoothRoll;
-        ik.hasForeRoll[sideKey] = true;
-
-        // Counter-twist excess roll smoothly so arm stays anatomical
-        const excess = rawRoll - smoothRoll;
-        if (Math.abs(excess) > 0.04) {
-          _qDelta.setFromAxisAngle(_des2, -excess * 0.65);
+        _foreRefUp.crossVectors(_foreLat, _des2);
+        if (_foreRefUp.lengthSq() > 1e-5) {
+          _foreRefUp.normalize();
           midBone.getWorldQuaternion(_qWorld);
-          _qWorld.premultiply(_qDelta);
-          if (midBone.parent) {
-            midBone.parent.getWorldQuaternion(_qParent);
-            midBone.quaternion.copy(_qParent).invert().multiply(_qWorld);
-          } else {
-            midBone.quaternion.copy(_qWorld);
+          _foreActualUp.copy(dorsalLocal).applyQuaternion(_qWorld).normalize();
+          const MAX_FORE_ROLL = 1.12;
+          const rawRoll = THREE.MathUtils.clamp(signedAngleAround(_foreRefUp, _foreActualUp, _des2), -MAX_FORE_ROLL, MAX_FORE_ROLL);
+          let smoothRoll = rawRoll;
+          if (ik.hasForeRoll[sideKey]) {
+            const prevR = ik.prevForeRoll[sideKey];
+            const stepDelta = THREE.MathUtils.clamp(rawRoll - prevR, -0.18, 0.18);
+            smoothRoll = THREE.MathUtils.clamp(prevR + stepDelta * (1 - Math.exp(-16 * dt)), -MAX_FORE_ROLL, MAX_FORE_ROLL);
           }
-          commitBoneTransform(midBone);
+          ik.prevForeRoll[sideKey] = smoothRoll;
+          ik.hasForeRoll[sideKey] = true;
+
+          const excess = rawRoll - smoothRoll;
+          if (Math.abs(excess) > 0.03) {
+            applyWorldAxisTwistToBone(midBone, _des2, -excess * 0.72);
+          }
         }
       }
     }
   }
 
   // ------------------------------------------------------------------
-  // 4. Balance Recovery Step Helper (Natural Step-Back Instead of Stuck!)
+  // 4. Balance Recovery Step Helper
   // ------------------------------------------------------------------
   const _stepDir = new THREE.Vector3();
   const _stepLF = new THREE.Vector3();
@@ -897,18 +982,13 @@ export function createIKManager(ctx) {
   const _stepMidBefore = new THREE.Vector3();
   const _stepMidAfter = new THREE.Vector3();
 
-  // Real balance step. The TRAILING foot (farther back along the push) swings forward past the
-  // leading foot and lands a stride ahead of it. The leading foot stays pinned to the floor, and the
-  // root only travels to the midpoint of the new support base, so the body never slides as a whole.
   function triggerBalanceStep(item, dirX, dirZ, stepDist = 0.28, force = false) {
     const ik = item?.ik;
     if (!ik) return false;
     const m = ik.rig.map;
-    if (!m.leftFoot || !m.rightFoot) return false; // no legs: lean only, never slide
+    if (!m.leftFoot || !m.rightFoot) return false;
     const now = performance.now();
     const bs = ik.balanceStep;
-    // Pushes step less often and need a larger hip offset, so a shove no longer walks the character
-    // across the floor. Grabs (force) keep the original timing.
     if (bs.active || (now - ik.lastStepMs) < (force ? 700 : 1400)) return false;
     if (!force && ik.hipDisp.length() < 0.14 * Math.max(0.1, item.object.scale.x)) return false;
 
@@ -950,7 +1030,7 @@ export function createIKManager(ctx) {
     bs.side = stepSide;
     bs.active = true;
     bs.t = 0;
-    bs.dur = 0.32;
+    bs.dur = 0.30;
     ik.lastStepSide = stepSide;
     ik.lastStepMs = now;
     return true;
@@ -1029,11 +1109,8 @@ export function createIKManager(ctx) {
   }
 
   // ------------------------------------------------------------------
-  // 6. Full Post-Animation Character Pose Pass (Separate Springs + Step + IK!)
+  // 6. Full Post-Animation Character Pose Pass
   // ------------------------------------------------------------------
-  // IK always starts from the pose the animation (or rest pose) gives this frame. If nothing rewrote
-  // a bone since IK last touched it, put the base back first; otherwise IK stacks up frame after frame
-  // on characters that are not animated, which is what makes them twist.
   function beginPose(item) {
     const ik = item.ik;
     for (const b of ik.rig.bones) {
@@ -1064,8 +1141,6 @@ export function createIKManager(ctx) {
     }
   }
 
-  // Hip sway / lift is written as an offset on top of whatever the animation or engine set this frame.
-  // Undo last frame's offset first, otherwise it accumulates every frame and the body drifts or sinks.
   function applyHipOffset(item, hips, dispMag, scale) {
     const ik = item.ik;
     const hp = hips.position;
@@ -1100,7 +1175,7 @@ export function createIKManager(ctx) {
     const m = ik.rig.map;
     const scale = Math.max(0.05, item.object.scale.x);
 
-    const limbAnimCap = ik.animActive ? 0.82 : 0.96;
+    const limbAnimCap = ik.animActive ? 0.84 : 0.97;
     const lookAnimCap = ik.animActive ? 0.80 : 0.92;
 
     beginPose(item);
@@ -1120,20 +1195,32 @@ export function createIKManager(ctx) {
       _footRPos.y = Math.max(fy + 0.04 * scale, _footRPos.y);
     }
 
-    // A) Lift + Hip Sway + Independent Torso Spring (spine & chest bend separately!)
+    // A) Lift + Hip Sway + Independent Torso Lean & Twist + Subtle Idle Breathing
     const dispMag = ik.hipDisp.length();
     const leanMag = ik.torsoPullLean.length();
     const torsoMag = ik.torsoSpring.disp.length();
+    const totalYaw = ik.torsoSpring.disp.y + ik.torsoPullYaw;
 
     if (m.hips) applyHipOffset(item, m.hips, dispMag, scale);
 
-    // Torso spring (reacts independently when chest/shoulders are poked/pushed/pulled)
-    if (torsoMag > 0.002 || dispMag > 0.002 || leanMag > 0.002) {
+    if (torsoMag > 0.002 || dispMag > 0.002 || leanMag > 0.002 || Math.abs(totalYaw) > 0.002) {
       const totalLeanX = THREE.MathUtils.clamp(ik.torsoSpring.disp.x + ik.torsoPullLean.x - ik.hipDisp.x * 0.55, -0.55, 0.55);
       const totalLeanZ = THREE.MathUtils.clamp(ik.torsoSpring.disp.z + ik.torsoPullLean.y - ik.hipDisp.y * 0.55, -0.55, 0.55);
-      _vD.copy(_up).add(new THREE.Vector3(totalLeanX, 0, totalLeanZ)).normalize();
-      if (m.spine) applyWorldSwingToBone(m.spine, _up, _vD, ik.animActive ? 0.50 : 0.68);
-      if (m.chest) applyWorldSwingToBone(m.chest, _up, _vD, ik.animActive ? 0.44 : 0.62);
+      _torsoLeanVec.set(totalLeanX, 0, totalLeanZ);
+      _vD.copy(_up).add(_torsoLeanVec).normalize();
+      if (m.spine) {
+        applyWorldSwingToBone(m.spine, _up, _vD, ik.animActive ? 0.50 : 0.68);
+        if (Math.abs(totalYaw) > 0.002) applyWorldAxisTwistToBone(m.spine, _up, totalYaw * 0.42);
+      }
+      if (m.chest) {
+        applyWorldSwingToBone(m.chest, _up, _vD, ik.animActive ? 0.44 : 0.62);
+        if (Math.abs(totalYaw) > 0.002) applyWorldAxisTwistToBone(m.chest, _up, totalYaw * 0.58);
+      }
+    } else if (!ik.animActive && m.chest) {
+      // Subtle organic chest breathing when standing idle
+      const breath = Math.sin(ik.idleTime * 1.45) * 0.016;
+      _vD.copy(_up).addScaledVector(_charFwd, breath).normalize();
+      applyWorldSwingToBone(m.chest, _up, _vD, 0.45);
     }
 
     // B) Balance step arc, OR feet pinned to world anchors, OR grabbed knee / foot IK
@@ -1149,8 +1236,6 @@ export function createIKManager(ctx) {
     const lifted = ik.liftOffsetY > 0.04 * scale;
     const disturbed = bs.active || anyGrab || dispMag > 0.004 || torsoMag > 0.01 || leanMag > 0.01;
 
-    // Anchors are captured where the animation put the feet, the moment the body is disturbed, and
-    // held until it has been calm for 0.3 s. The feet therefore never follow the hips or torso around.
     if (lifted) {
       pl.L = null; pl.R = null; pl.calmT = 0;
     } else if (disturbed) {
@@ -1170,23 +1255,29 @@ export function createIKManager(ctx) {
         _vA.y += liftArc;
         solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, _vA, 1.0, null, true, true, dt);
         solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, bs.plantedFoot, 1.0, null, true, false, dt);
+        alignFootToFloor(m.leftFoot, ik.footFrameL, _up, _charFwd, 1.0 - Math.sin(tau * Math.PI) * 0.45);
+        alignFootToFloor(m.rightFoot, ik.footFrameR, _up, _charFwd, 1.0);
       } else {
         _vA.lerpVectors(bs.startFoot, bs.targetFoot, tau);
         _vA.y += liftArc;
         solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, _vA, 1.0, null, true, false, dt);
         solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, bs.plantedFoot, 1.0, null, true, true, dt);
+        alignFootToFloor(m.rightFoot, ik.footFrameR, _up, _charFwd, 1.0 - Math.sin(tau * Math.PI) * 0.45);
+        alignFootToFloor(m.leftFoot, ik.footFrameL, _up, _charFwd, 1.0);
       }
     } else {
       if (hasLegL) {
         if (lf && (lf.weight > 0.005 || (lk && lk.weight > 0.005))) {
           const w = Math.min(limbAnimCap, Math.max(lf.weight, (lk?.weight || 0) * 0.78));
           solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, lf.weight > 0.005 ? lf.target : (pl.L || _footLPos), w, lk, true, true, dt);
+          if (lf.weight <= 0.005) alignFootToFloor(m.leftFoot, ik.footFrameL, _up, _charFwd, w);
         } else if (lifted) {
           _vA.copy(_footLPos).addScaledVector(_charFwd, -0.06 * scale);
           _vA.y = item.object.position.y + ik.liftOffsetY * 0.85;
           solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, _vA, 0.65, null, true, true, dt);
         } else if (pl.L) {
           solveTwoBoneLimb(item, m.leftThigh, m.leftCalf, m.leftFoot, pl.L, 1.0, null, true, true, dt);
+          alignFootToFloor(m.leftFoot, ik.footFrameL, _up, _charFwd, 0.95);
         }
       }
 
@@ -1194,17 +1285,19 @@ export function createIKManager(ctx) {
         if (rf && (rf.weight > 0.005 || (rk && rk.weight > 0.005))) {
           const w = Math.min(limbAnimCap, Math.max(rf.weight, (rk?.weight || 0) * 0.78));
           solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, rf.weight > 0.005 ? rf.target : (pl.R || _footRPos), w, rk, true, false, dt);
+          if (rf.weight <= 0.005) alignFootToFloor(m.rightFoot, ik.footFrameR, _up, _charFwd, w);
         } else if (lifted) {
           _vA.copy(_footRPos).addScaledVector(_charFwd, -0.08 * scale);
           _vA.y = item.object.position.y + ik.liftOffsetY * 0.82;
           solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, _vA, 0.65, null, true, false, dt);
         } else if (pl.R) {
           solveTwoBoneLimb(item, m.rightThigh, m.rightCalf, m.rightFoot, pl.R, 1.0, null, true, false, dt);
+          alignFootToFloor(m.rightFoot, ik.footFrameR, _up, _charFwd, 0.95);
         }
       }
     }
 
-    // C) Independent Head Spring + Viewer Look-At (Active Even During Animations!) OR Grabbed Head
+    // C) Smooth Chest-Neck-Head Gaze Look-At + Head Spring
     const headHandle = ik.handles.head;
     if (m.head) {
       m.head.getWorldQuaternion(_qWorld);
@@ -1229,20 +1322,34 @@ export function createIKManager(ctx) {
           _vB.divideScalar(dist);
           const fwdDot = _vB.dot(_charFwd);
           const rightDot = _vB.dot(_charRight);
+          // Smooth falloff behind the character instead of snapping abruptly
+          const coneFade = THREE.MathUtils.smoothstep(fwdDot, -0.78, 0.08);
           const yaw = THREE.MathUtils.clamp(Math.atan2(rightDot, Math.max(0.05, fwdDot)) + ik.headSpring.disp.x, -1.18, 1.18);
           const pitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(_vB.y, -0.95, 0.95)) + ik.headSpring.disp.y, -0.62, 0.62);
 
-          if (fwdDot > -0.78) {
-            const cosP = Math.cos(pitch);
-            _vC.copy(_charFwd).multiplyScalar(Math.cos(yaw) * cosP)
-              .addScaledVector(_charRight, Math.sin(yaw) * cosP)
-              .addScaledVector(_up, Math.sin(pitch))
-              .normalize();
+          const cosP = Math.cos(pitch);
+          _vC.copy(_charFwd).multiplyScalar(Math.cos(yaw) * cosP)
+            .addScaledVector(_charRight, Math.sin(yaw) * cosP)
+            .addScaledVector(_up, Math.sin(pitch))
+            .normalize();
 
-            if (m.neck) applyWorldSwingToBone(m.neck, _curHeadFwd, _vC, lookAnimCap * 0.36);
+          _vE.copy(_charFwd).lerp(_vC, coneFade).normalize();
+          if (!ik.hasLookDir) {
+            ik.smoothedLookDir.copy(_vE);
+            ik.hasLookDir = true;
+          } else {
+            ik.smoothedLookDir.lerp(_vE, 1 - Math.exp(-16 * dt)).normalize();
+          }
+
+          if (coneFade > 0.01) {
+            if (m.chest && !ik.animActive && Math.abs(yaw) > 0.32) {
+              const chestYawBias = (Math.abs(yaw) - 0.32) * Math.sign(yaw) * 0.22 * coneFade;
+              applyWorldAxisTwistToBone(m.chest, _up, -chestYawBias);
+            }
+            if (m.neck) applyWorldSwingToBone(m.neck, _curHeadFwd, ik.smoothedLookDir, lookAnimCap * 0.38 * coneFade);
             m.head.getWorldQuaternion(_qWorld);
             _curHeadFwd.copy(ik.headLocalFwd).applyQuaternion(_qWorld).normalize();
-            applyWorldSwingToBone(m.head, _curHeadFwd, _vC, lookAnimCap * 0.74);
+            applyWorldSwingToBone(m.head, _curHeadFwd, ik.smoothedLookDir, lookAnimCap * 0.78 * coneFade);
           }
         }
       } else if (ik.headSpring.disp.lengthSq() > 1e-5) {
@@ -1257,12 +1364,13 @@ export function createIKManager(ctx) {
       }
     }
 
-    // D) Left & Right Arm 2-Bone IK (Singularity-Free & Non-Twisting!)
+    // D) Left & Right Clavicle Assist + Arm 2-Bone IK
     const lh = ik.handles.leftHand;
     const le = ik.handles.leftElbow;
     if (lh && (lh.weight > 0.005 || (le && le.weight > 0.005))) {
       const w = Math.min(limbAnimCap, Math.max(lh.weight, (le?.weight || 0) * 0.78));
       if (!lh.grabbed && le && le.grabbed) m.leftHand.getWorldPosition(lh.target);
+      solveClavicleAssist(item, m.leftShoulder, m.leftUpperArm, ik.clavDirL, lh.target, w);
       solveTwoBoneLimb(item, m.leftUpperArm, m.leftForeArm, m.leftHand, lh.target, w, le, false, true, dt);
     }
 
@@ -1271,10 +1379,11 @@ export function createIKManager(ctx) {
     if (rh && (rh.weight > 0.005 || (re && re.weight > 0.005))) {
       const w = Math.min(limbAnimCap, Math.max(rh.weight, (re?.weight || 0) * 0.78));
       if (!rh.grabbed && re && re.grabbed) m.rightHand.getWorldPosition(rh.target);
+      solveClavicleAssist(item, m.rightShoulder, m.rightUpperArm, ik.clavDirR, rh.target, w);
       solveTwoBoneLimb(item, m.rightUpperArm, m.rightForeArm, m.rightHand, rh.target, w, re, false, false, dt);
     }
 
-    // E) Any-body-part grabs: CCD over each grabbed joint and up to three ancestors
+    // E) Generic Body-Part Grabs (CCD over grabbed joint & up to 3 ancestors)
     for (const h of ik.bodyHandles.values()) {
       if (h.weight > 0.005) solveBodyChain(h, h.weight);
     }
@@ -1313,6 +1422,7 @@ export function createIKManager(ctx) {
     if (!ik) return;
     const scale = Math.max(0.05, item.object.scale.x);
 
+    ik.idleTime += dt;
     ik.talkPhase += dt * (4.0 + (ik.speech?.energy || 0) * 8.0);
     ik.blinkTimer -= dt;
     if (ik.blinkTimer <= 0) ik.blinkTimer = 2.6 + Math.random() * 3.0;
@@ -1323,19 +1433,16 @@ export function createIKManager(ctx) {
       if (ik.kneeTouchTimer[side] > 0) ik.kneeTouchTimer[side] = Math.max(0, ik.kneeTouchTimer[side] - dt);
     }
 
-    // Decay push accumulation quickly if not actively pushed
     ik.pushAccum.multiplyScalar(Math.exp(-5.0 * dt));
 
-    // Separate Head & Torso springs
     stepSpring3(ik.headSpring.disp, ik.headSpring.vel, 85.0, 13.5, dt, 0.55);
     stepSpring3(ik.torsoSpring.disp, ik.torsoSpring.vel, 58.0, 11.0, dt, 0.45);
 
-    // Advance active balance recovery step
     const bs = ik.balanceStep;
     if (bs.active) {
       bs.t += dt;
       const tau = THREE.MathUtils.clamp(bs.t / bs.dur, 0, 1);
-      const s = tau * tau * tau * (10 + tau * (-15 + 6 * tau)); // minimum-jerk!
+      const s = tau * tau * tau * (10 + tau * (-15 + 6 * tau));
       item.object.position.lerpVectors(bs.startRoot, bs.targetRoot, s);
       if (tau >= 1) {
         bs.active = false;
@@ -1348,7 +1455,6 @@ export function createIKManager(ctx) {
       }
     }
 
-    // Relax ungrabbed limb weights smoothly back to idle / animation
     for (const [part, h] of Object.entries(ik.handles)) {
       const touched =
         (part === 'leftHand' && ik.handTouchTimer.left > 0) ||
@@ -1357,19 +1463,18 @@ export function createIKManager(ctx) {
         (part === 'rightKnee' && ik.kneeTouchTimer.right > 0);
 
       if (h.grabbed || touched) {
-        h.weight = THREE.MathUtils.lerp(h.weight, touched ? 0.85 : 1.0, 1 - Math.exp(-18 * dt));
+        h.weight = THREE.MathUtils.lerp(h.weight, touched ? 0.85 : 1.0, 1 - Math.exp(-20 * dt));
       } else {
-        h.weight = THREE.MathUtils.lerp(h.weight, 0.0, 1 - Math.exp(-5.0 * dt));
+        h.weight = THREE.MathUtils.lerp(h.weight, 0.0, 1 - Math.exp(-5.5 * dt));
         if (h.weight < 0.003) h.weight = 0;
       }
     }
 
-    // Generic body-part grabs (any joint): ease in while held, ease out and drop when released
     for (const [bone, h] of ik.bodyHandles) {
       if (h.grabbed) {
-        h.weight = THREE.MathUtils.lerp(h.weight, 1.0, 1 - Math.exp(-18 * dt));
+        h.weight = THREE.MathUtils.lerp(h.weight, 1.0, 1 - Math.exp(-20 * dt));
       } else {
-        h.weight = THREE.MathUtils.lerp(h.weight, 0.0, 1 - Math.exp(-5.0 * dt));
+        h.weight = THREE.MathUtils.lerp(h.weight, 0.0, 1 - Math.exp(-5.5 * dt));
         if (h.weight < 0.003) ik.bodyHandles.delete(bone);
       }
     }
@@ -1377,7 +1482,7 @@ export function createIKManager(ctx) {
     const anyGrabbed = ik.handles.leftHand?.grabbed || ik.handles.rightHand?.grabbed || ik.handles.hips?.grabbed || ik.handles.head?.grabbed;
     if (!anyGrabbed) {
       ik.torsoPullLean.lerp(_vE.set(0, 0), 1 - Math.exp(-7.0 * dt));
-      // Smooth gravity return after lifting
+      ik.torsoPullYaw = THREE.MathUtils.lerp(ik.torsoPullYaw, 0, 1 - Math.exp(-7.0 * dt));
       if (ik.liftOffsetY > 0.001 || Math.abs(ik.liftVelY) > 0.001) {
         ik.liftVelY -= 9.81 * scale * dt;
         ik.liftOffsetY += ik.liftVelY * dt;
@@ -1388,7 +1493,6 @@ export function createIKManager(ctx) {
       }
     }
 
-    // Hip Balance Spring-Damper Recovery
     const hipsGrabbed = ik.handles.hips?.grabbed;
     if (!hipsGrabbed) {
       const stiffness = 42.0;
@@ -1511,14 +1615,9 @@ export function createIKManager(ctx) {
   }
 
   const _pushVec = new THREE.Vector3();
-
-  // Drives an arm/leg touch target without feedback. The previous version re-read
-  // the solved bone position every frame and kept adding the hand's motion, so the
-  // target compounded each frame (the "slip" and "twist"). Here the target is
-  // anchored where contact began, follows the hand's motion, is clamped to a
-  // small reach around the anchor, and only the contact normal push is per-frame.
   const _touchDesired = new THREE.Vector3();
   const _touchNormal = new THREE.Vector3();
+
   function driveTouchTarget(ik, slot, handle, boneWorldPos, trackDelta, normalPush, maxOffset, freshTouch) {
     const st = ik.touchAnchor[slot];
     if (freshTouch || !st.live) {
@@ -1538,14 +1637,12 @@ export function createIKManager(ctx) {
     const scale = Math.max(0.1, item.object.scale.x);
     const speed = handVel.length();
 
-    // Per-frame push along the surface normal (non-accumulating)
     if (contactNormal) {
       _touchNormal.copy(contactNormal).negate().multiplyScalar(Math.max(0.010, pen * 1.40));
     } else {
       _touchNormal.set(0, 0, 0);
     }
 
-    // Head/torso keep their spring-based response using the combined push vector
     if (contactNormal) {
       _pushVec.copy(_touchNormal).addScaledVector(handDelta, 1.35);
     } else {
@@ -1569,23 +1666,27 @@ export function createIKManager(ctx) {
       driveTouchTarget(ik, 'rightLeg', ik.handles.rightKnee, _pt, handDelta, _touchNormal, 0.11 * scale, ik.kneeTouchTimer.right <= 0);
       ik.kneeTouchTimer.right = 0.22;
     } else if (part === 'head') {
-      // ONLY head+neck spring responds on gentle head pokes/pats!
       getCharacterAxes(item);
       const rDot = _pushVec.dot(_charRight);
       const fDot = _pushVec.dot(_charFwd);
       ik.headSpring.vel.x = THREE.MathUtils.clamp(ik.headSpring.vel.x + rDot * 38.0, -4.5, 4.5);
       ik.headSpring.vel.y = THREE.MathUtils.clamp(ik.headSpring.vel.y + (fDot * 22.0 + _pushVec.y * 28.0), -4.0, 4.0);
-      // Hard slap/shove on head also nudges torso & can trigger step
       if (speed > 0.85) {
         ik.torsoSpring.vel.x += _pushVec.x * 16.0;
         ik.torsoSpring.vel.z += _pushVec.z * 16.0;
       }
     } else if (part === 'torso') {
-      // Torso flexes separately first!
+      getCharacterAxes(item);
       ik.torsoSpring.vel.x = THREE.MathUtils.clamp(ik.torsoSpring.vel.x + _pushVec.x * 26.0, -4.0, 4.0);
       ik.torsoSpring.vel.z = THREE.MathUtils.clamp(ik.torsoSpring.vel.z + _pushVec.z * 26.0, -4.0, 4.0);
+      // Off-center shoulder push adds natural torso twist yaw
+      if (ik.rig.map.hips) {
+        ik.rig.map.hips.getWorldPosition(_pt);
+        const sideOffset = contactPt.clone().sub(_pt).dot(_charRight);
+        const fwdPush = _pushVec.dot(_charFwd);
+        ik.torsoSpring.vel.y = THREE.MathUtils.clamp(ik.torsoSpring.vel.y - sideOffset * fwdPush * 55.0, -3.5, 3.5);
+      }
 
-      // Accumulate push; hard shove or sustained push triggers a real Balance Recovery Step!
       const intoDot = contactNormal ? Math.max(0, -handVel.dot(contactNormal)) : speed;
       if (intoDot > 0.65 || pen > 0.032) {
         ik.hipVel.x += handVel.x * 4.2 * dt;
@@ -1610,7 +1711,6 @@ export function createIKManager(ctx) {
   // ------------------------------------------------------------------
   const _pt = new THREE.Vector3();
   const _closest = new THREE.Vector3();
-
   const _grip = new THREE.Vector3();
   const _proxyDelta = new THREE.Vector3();
   const _ccdE = new THREE.Vector3();
@@ -1622,7 +1722,6 @@ export function createIKManager(ctx) {
   const _rtV = new THREE.Vector3();
   const _rtV2 = new THREE.Vector3();
 
-  // Small or fine joints that are not sensible grab points. Everything else on the body is grabbable.
   const GRAB_SKIP_RE = /finger|thumb|index|middle|ring|pinky|pinkie|toe|ball|facial|jaw|lip|eyelid|brow|cheek|nose|eye|tongue|teeth|twist|helper|corrective/i;
   const PART_BONE_KEY = {
     leftHand: 'leftHand', rightHand: 'rightHand',
@@ -1632,7 +1731,6 @@ export function createIKManager(ctx) {
     head: 'head', hips: 'hips'
   };
 
-  // The joint a handle controls: the core IK handle's bone, or the generic bone itself
   function handleBone(handle) {
     if (!handle) return null;
     if (handle.bone) return handle.bone;
@@ -1641,7 +1739,6 @@ export function createIKManager(ctx) {
     return (m && key) ? (m[key] || null) : null;
   }
 
-  // Any joint can be grabbed. Generic handles are solved with CCD over the joint and up to 3 ancestors.
   function getBodyHandle(item, bone) {
     const ik = item.ik;
     let h = ik.bodyHandles.get(bone);
@@ -1732,7 +1829,6 @@ export function createIKManager(ctx) {
     return { handle, item: best.item, dist: best.dist, point: best.point, directHand: best.directHand };
   }
 
-  // Grab keeps the joint's offset from the grip point, so the part does not snap to the hand
   function beginGrab(handle, worldPoint) {
     if (!handle) return;
     handle.grabbed = true;
@@ -1767,7 +1863,7 @@ export function createIKManager(ctx) {
     handle.target.copy(_grip);
     const grabbedBone = handleBone(handle);
     if (grabbedBone?.userData?.ikProxy) {
-      if (!handle.proxyLast) handle.proxyLast.copy(_grip);
+      if (!handle.proxyLast) handle.proxyLast = new THREE.Vector3();
       _proxyDelta.subVectors(_grip, handle.proxyLast);
       if (_proxyDelta.length() > 0.12) _proxyDelta.setLength(0.12);
       item.object.position.add(_proxyDelta);
@@ -1776,7 +1872,7 @@ export function createIKManager(ctx) {
       handle.proxyLast.copy(_grip);
       return;
     }
-    if (handle.part === 'bone') return; // generic joint: CCD in applyCharacterPose reads handle.target
+    if (handle.part === 'bone') return;
 
     if (handle.part === 'hips' && m.hips) {
       m.hips.getWorldPosition(_pt);
@@ -1784,7 +1880,7 @@ export function createIKManager(ctx) {
       const dz = _grip.z - _pt.z;
       const targetX = THREE.MathUtils.clamp(ik.hipDisp.x + dx * 0.55, -0.20 * scale, 0.20 * scale);
       const targetZ = THREE.MathUtils.clamp(ik.hipDisp.y + dz * 0.55, -0.20 * scale, 0.20 * scale);
-      const k = 1 - Math.exp(-14 * dt);
+      const k = 1 - Math.exp(-16 * dt);
       const prevX = ik.hipDisp.x;
       const prevZ = ik.hipDisp.y;
       ik.hipDisp.x = THREE.MathUtils.lerp(ik.hipDisp.x, targetX, k);
@@ -1801,30 +1897,35 @@ export function createIKManager(ctx) {
       const dz = _grip.z - _pt.z;
       ik.torsoSpring.vel.x += dx * 8.0 * dt;
       ik.torsoSpring.vel.z += dz * 8.0 * dt;
-      // Keep the planted root stable during a deliberate head pull; the torso spring handles tension.
     } else if (handle.part === 'leftHand' || handle.part === 'rightHand') {
-      const upper = handle.part === 'leftHand' ? m.leftUpperArm : m.rightUpperArm;
-      const fore = handle.part === 'leftHand' ? m.leftForeArm : m.rightForeArm;
-      const hand = handle.part === 'leftHand' ? m.leftHand : m.rightHand;
+      const isLeft = handle.part === 'leftHand';
+      const upper = isLeft ? m.leftUpperArm : m.rightUpperArm;
+      const fore = isLeft ? m.leftForeArm : m.rightForeArm;
+      const hand = isLeft ? m.leftHand : m.rightHand;
       if (upper && fore && hand) {
         upper.getWorldPosition(_vA);
         fore.getWorldPosition(_vB);
         hand.getWorldPosition(_vC);
         const reach = _vA.distanceTo(_vB) + _vB.distanceTo(_vC);
         const pullDist = _vA.distanceTo(_grip);
-        if (pullDist > reach * 1.02) {
-          const over = Math.min(0.55, (pullDist - reach) / Math.max(0.2, scale));
+        if (pullDist > reach * 0.96) {
+          const over = Math.min(0.60, (pullDist - reach * 0.96) / Math.max(0.2, scale));
           _vD.subVectors(_grip, _vA).setY(0);
           if (_vD.lengthSq() > 1e-5) {
             _vD.normalize();
-            ik.torsoPullLean.lerp(_vE.set(_vD.x * over * 0.55, _vD.z * over * 0.55), 1 - Math.exp(-10 * dt));
+            ik.torsoPullLean.lerp(_vE.set(_vD.x * over * 0.52, _vD.z * over * 0.52), 1 - Math.exp(-12 * dt));
+            getCharacterAxes(item);
+            const fwdPull = _vD.dot(_charFwd);
+            const targetYaw = (isLeft ? -1 : 1) * Math.max(0, fwdPull) * over * 0.65;
+            ik.torsoPullYaw = THREE.MathUtils.lerp(ik.torsoPullYaw, THREE.MathUtils.clamp(targetYaw, -0.45, 0.45), 1 - Math.exp(-12 * dt));
           }
           const liftAboveReach = Math.max(0, _grip.y - (_vA.y + reach * 0.92));
-          ik.liftOffsetY = THREE.MathUtils.lerp(ik.liftOffsetY, THREE.MathUtils.clamp(liftAboveReach * 0.65, 0, 0.35 * scale), 1 - Math.exp(-10 * dt));
+          ik.liftOffsetY = THREE.MathUtils.lerp(ik.liftOffsetY, THREE.MathUtils.clamp(liftAboveReach * 0.65, 0, 0.35 * scale), 1 - Math.exp(-12 * dt));
           ik.liftVelY = 0;
         } else {
-          ik.torsoPullLean.lerp(_vE.set(0, 0), 1 - Math.exp(-8 * dt));
-          ik.liftOffsetY = THREE.MathUtils.lerp(ik.liftOffsetY, 0, 1 - Math.exp(-8 * dt));
+          ik.torsoPullLean.lerp(_vE.set(0, 0), 1 - Math.exp(-10 * dt));
+          ik.torsoPullYaw = THREE.MathUtils.lerp(ik.torsoPullYaw, 0, 1 - Math.exp(-10 * dt));
+          ik.liftOffsetY = THREE.MathUtils.lerp(ik.liftOffsetY, 0, 1 - Math.exp(-10 * dt));
         }
       }
     }
@@ -1835,7 +1936,6 @@ export function createIKManager(ctx) {
     handle.grabbed = false;
   }
 
-  // Rotate a generic grabbed joint's chain toward the grip (3 CCD passes, eased by weight)
   function solveBodyChain(h, w) {
     const end = h.bone;
     if (!end || !h.chain.length) return;
@@ -1873,7 +1973,6 @@ export function createIKManager(ctx) {
       if (k && !tgtByKey.has(k)) tgtByKey.set(k, b);
     }
 
-    // Translation scale: ratio of hip-to-head spans, so the clip keeps the rig's proportions
     let ratio = 1;
     const sH = srcByKey.get('hips');
     const sHd = srcByKey.get('head');
@@ -1899,7 +1998,6 @@ export function createIKManager(ctx) {
       if (!src || !tgt) continue;
       const n = tr.times.length;
       if (prop === 'quaternion') {
-        // Keep the animated delta from the source rest pose and apply it on the target rest pose
         const restSrcInv = src.quaternion.clone().invert();
         const restTgt = ik.restQ.get(tgt) || tgt.quaternion.clone();
         const C = restTgt.clone().multiply(restSrcInv);
@@ -1931,7 +2029,6 @@ export function createIKManager(ctx) {
     };
   }
 
-  // Writes the retargeted clip into the rig at time t. Runs before the IK pass, so IK rides on top.
   function sampleRetargetedClip(clip, t) {
     if (!clip || !clip.tracks) return;
     const dur = clip.duration > 0 ? clip.duration : 0;
@@ -1968,15 +2065,13 @@ export function createIKManager(ctx) {
     }
   }
 
-  // Optional Desktop Shift+Click IK Handle interaction
+  // Optional Desktop IK Handle interaction
   const deskRay = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   let deskGrabHandle = null;
   const deskPlane = new THREE.Plane();
   const deskHit = new THREE.Vector3();
 
-  // Capture phase + stopImmediatePropagation: OrbitControls / TransformControls must not also react
-  // to the same drag, otherwise the camera moves under the cursor and the limb "slips".
   renderer.domElement.addEventListener('pointerdown', (e) => {
     if (renderer.xr.isPresenting || !ikMode || e.button !== 0) return;
     const rect = renderer.domElement.getBoundingClientRect();

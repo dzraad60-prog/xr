@@ -1,34 +1,50 @@
 // visuals.js: the "Realism" layer for the viewer.
 //
 // createVisuals(ctx) returns a controller:
-//   setEnabled(on) / isEnabled()  turn Realism on or off. Off = renderer.render exactly as before.
+//   setEnabled(on) / isEnabled()  turn Realism on or off. Off restores the renderer and key light
+//                                 to the state they were in before Realism was turned on.
 //   render(dt)                    call once per frame in place of renderer.render(scene, camera).
 //   setSize()                     call after the canvas size or pixel ratio changes.
 //   refresh()                     optional. Forces a rescan of items on the next frame.
+//   getQualityTier()              0 = full quality; higher numbers mean the adaptive tier stepped down.
 //   dispose()
 //
 // ctx = {
 //   renderer, scene, camera, controls, contentRoot, dirLight,
-//   getItems: () => items array, getItemWorldBox: (item, outBox) => Box3
+//   getItems: () => items array, getItemWorldBox: (item, outBox) => Box3,
+//   maxEffectPixelRatio?: number   // default 1. Raise it for sharper output on a strong GPU.
 // }
 //
 // What Realism adds
-//   light bleed        UnrealBloomPass: glow that spills off bright areas
-//   light edges        edge brightening in the grade pass, on bright/dark boundaries
-//   god rays           screen-space radial blur from the key light's direction (approximate)
-//   realistic shadows  PCF soft shadow map from the key light for mesh content, plus soft
-//                      contact ("blob") shadows under each item, since splats cast no shadow map
-//   reflections        room-environment reflections on PBR (MeshStandardMaterial) meshes
-//   slight fog         screen-space haze that grows with distance from the focus point
-//   depth blur         blur that grows with distance from the orbit target
+//   camera look     AgX filmic tone mapping (rolls highlights off instead of clipping), animated sensor
+//                   grain in shadows, lateral chromatic aberration and barrel distortion toward the edges,
+//                   a little micro-contrast, a soft vignette, and near-neutral saturation.
+//   light bleed     UnrealBloomPass: glow that spills off bright areas
+//   light edges     gentle edge brightening on bright/dark boundaries
+//   god rays        screen-space radial blur from the key light's direction (approximate)
+//   shadows         PCF shadow map from the key light for mesh content, plus soft contact shadows
+//                   under each item, since splats cast no shadow map
+//   reflections     room-environment reflections on PBR (MeshStandardMaterial) meshes
+//   slight fog      screen-space haze that grows with distance from the focus point
+//   depth blur      blur that grows with distance from the orbit target
+//
+// Performance
+//   Effects render at no more than maxEffectPixelRatio (default 1). This is the main fix for crashes on
+//   high-DPI screens, where full-size multisampled float buffers plus bloom and god rays overloaded the GPU.
+//   If frames stay slow, Realism steps down through quality tiers (smaller effect buffers, fewer god-ray
+//   samples, no depth blur). It stays at the lower tier until it is turned off and on again.
+//   In WebXR it draws the scene directly, so the headset pays only for tone mapping and materials.
 //
 // Limits
 //   * Depth blur and haze use screen-space distance from the orbit target, not real depth.
-//     They work on splats and meshes alike, but do not follow true geometry depth.
-//   * God rays are approximate: they streak from bright pixels toward the sun direction.
-//   * Splats get post effects, blob shadows and haze. They do not get shadow maps or
-//     environment reflections (Spark draws them with its own shader).
-//   * In WebXR, Realism bypasses the composer and shadow maps to protect headset frame rate.
+//   * Splats get post effects, blob shadows and haze. They get no shadow maps or environment reflections.
+//   * Realism does not do auto exposure, auto white balance, motion blur, SSAO, SSR or TAA. Those need
+//     depth, normal or velocity buffers, which Gaussian splats do not provide, and they cost more than a
+//     headset frame budget allows.
+//   * In WebXR, Realism skips the composer and shadow maps. Both eyes get the same tone mapping and
+//     materials, but not the post grade.
+//   * If the GPU context is lost, Realism pauses and rebuilds its buffers when the context returns.
+//     If a render error happens, Realism turns itself off and logs the error.
 
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -46,6 +62,27 @@ const VERT = `
   }
 `;
 
+// AgX is neutral and rolls highlights off. Fall back to ACES on older three.js builds.
+const TONE_MAPPING = THREE.AgXToneMapping ?? THREE.ACESFilmicToneMapping;
+
+const DEFAULT_MAX_EFFECT_PR = 1;
+const FRAME_TARGET_MS = 1000 / 60;
+const OVERLOAD_MS = 22;          // smoothed frame time above this counts as overloaded
+const OVERLOAD_SECONDS = 1.5;    // how long it must stay overloaded before stepping down a tier
+const SETTLE_SECONDS = 1.5;      // ignore frame times right after enabling or changing tiers (shader compiles)
+const SHADOW_MAP_SIZE = 1024;
+const BLUR_AMOUNT = 0.8;
+const BLOB_TEX_SIZE = 128;
+const BLOB_MAX_SPAN = 2.5;       // skip contact shadows under room-scale splats
+
+// Quality tiers. Tier 0 is full quality. Each step makes the effects cheaper.
+const TIERS = [
+  { scale: 1.0,  godRays: true,  blur: true  },
+  { scale: 0.75, godRays: true,  blur: true  },
+  { scale: 0.6,  godRays: false, blur: true  },
+  { scale: 0.5,  godRays: false, blur: false }
+];
+
 // Radial light-shaft blur toward the sun's screen position. Samples bright pixels only.
 const GodRaysShader = {
   uniforms: {
@@ -54,7 +91,7 @@ const GodRaysShader = {
     intensity: { value: 0.0 },
     density: { value: 0.95 },
     decay: { value: 0.94 },
-    weight: { value: 0.22 },
+    weight: { value: 0.31 },
     threshold: { value: 0.6 }
   },
   vertexShader: VERT,
@@ -67,7 +104,7 @@ const GodRaysShader = {
     uniform float weight;
     uniform float threshold;
     varying vec2 vUv;
-    const int SAMPLES = 36;
+    const int SAMPLES = 16;
     void main() {
       vec4 base = texture2D(tDiffuse, vUv);
       if (intensity <= 0.001) { gl_FragColor = base; return; }
@@ -87,20 +124,25 @@ const GodRaysShader = {
   `
 };
 
-// Depth-style blur, light edges, slight haze, and a gentle grade, in one pass.
+// Camera look, depth blur, haze, and grain. Runs after tone mapping, on display-referred pixels.
 const RealismGradeShader = {
   uniforms: {
     tDiffuse: { value: null },
     resolution: { value: new THREE.Vector2(1, 1) },
     focusUV: { value: new THREE.Vector2(0.5, 0.5) },
     focusRadius: { value: 0.22 },
-    blurAmount: { value: 0.8 },
-    edgeAmount: { value: 0.45 },
+    blurAmount: { value: BLUR_AMOUNT },
+    edgeAmount: { value: 0.2 },
     hazeAmount: { value: 0.10 },
     hazeColor: { value: new THREE.Color(0.55, 0.62, 0.72) },
-    vignette: { value: 0.22 },
-    contrast: { value: 1.05 },
-    saturation: { value: 1.04 }
+    vignette: { value: 0.2 },
+    contrast: { value: 1.03 },
+    saturation: { value: 1.0 },
+    grain: { value: 0.025 },
+    chroma: { value: 0.0015 },
+    distortion: { value: 0.03 },
+    micro: { value: 0.2 },
+    time: { value: 0.0 }
   },
   vertexShader: VERT,
   fragmentShader: `
@@ -114,60 +156,99 @@ const RealismGradeShader = {
     uniform float vignette;
     uniform float contrast;
     uniform float saturation;
+    uniform float grain;
+    uniform float chroma;
+    uniform float distortion;
+    uniform float micro;
+    uniform float time;
     uniform vec3 hazeColor;
     varying vec2 vUv;
 
     float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+
     void main() {
       vec2 px = 1.0 / resolution;
       vec2 aspectVec = vec2(resolution.x / resolution.y, 1.0);
-      float dist = length((vUv - focusUV) * aspectVec);
+      vec2 c = vUv - 0.5;
+      float r2 = dot(c, c);
+
+      // Lens: subtle barrel distortion.
+      vec2 uv = clamp(0.5 + c * (1.0 + distortion * r2), 0.0, 1.0);
 
       // Depth-style blur: strength rises with distance from the focus point.
+      float dist = length((vUv - focusUV) * aspectVec);
       float k = smoothstep(focusRadius, focusRadius + 0.5, dist) * blurAmount;
-      vec3 sharp = texture2D(tDiffuse, vUv).rgb;
+
+      // Lateral chromatic aberration: only on the sharp part of the image, stronger toward the edges.
+      vec2 ca = c * chroma * (1.0 - k) * (r2 * 4.0);
+      vec3 sharp = vec3(
+        texture2D(tDiffuse, uv + ca).r,
+        texture2D(tDiffuse, uv).g,
+        texture2D(tDiffuse, uv - ca).b
+      );
+
       vec3 col = sharp;
       if (k > 0.001) {
         float radius = mix(1.0, 7.0, k);
         vec3 acc = sharp;
         for (int i = 0; i < 12; i++) {
           float a = float(i) * 2.3999632;
-          float r = sqrt((float(i) + 1.0) / 12.0) * radius;
-          acc += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * r * px).rgb;
+          float rr = sqrt((float(i) + 1.0) / 12.0) * radius;
+          acc += texture2D(tDiffuse, uv + vec2(cos(a), sin(a)) * rr * px).rgb;
         }
         col = mix(sharp, acc / 13.0, k);
       }
 
-      // Light edges: rim light where bright areas meet darker ones.
-      float hx = luma(texture2D(tDiffuse, vUv + vec2(2.0 * px.x, 0.0)).rgb)
-               - luma(texture2D(tDiffuse, vUv - vec2(2.0 * px.x, 0.0)).rgb);
-      float hy = luma(texture2D(tDiffuse, vUv + vec2(0.0, 2.0 * px.y)).rgb)
-               - luma(texture2D(tDiffuse, vUv - vec2(0.0, 2.0 * px.y)).rgb);
+      // Micro-contrast: a little fine-detail lift, removed where the blur is active.
+      float fine = (1.0 - k) * micro;
+      if (fine > 0.001) {
+        vec3 around = texture2D(tDiffuse, uv + vec2( px.x,  px.y)).rgb
+                    + texture2D(tDiffuse, uv + vec2(-px.x,  px.y)).rgb
+                    + texture2D(tDiffuse, uv + vec2( px.x, -px.y)).rgb
+                    + texture2D(tDiffuse, uv + vec2(-px.x, -px.y)).rgb;
+        col += (sharp - around * 0.25) * fine;
+      }
+
+      // Light edges: gentle rim where bright areas meet darker ones.
+      float hx = luma(texture2D(tDiffuse, uv + vec2(2.0 * px.x, 0.0)).rgb)
+               - luma(texture2D(tDiffuse, uv - vec2(2.0 * px.x, 0.0)).rgb);
+      float hy = luma(texture2D(tDiffuse, uv + vec2(0.0, 2.0 * px.y)).rgb)
+               - luma(texture2D(tDiffuse, uv - vec2(0.0, 2.0 * px.y)).rgb);
       float edge = clamp(length(vec2(hx, hy)) * 2.5, 0.0, 1.0);
       col += vec3(1.0, 0.97, 0.92) * edge * edgeAmount * smoothstep(0.25, 1.0, luma(col)) * 0.5;
 
-      // Slight fog: haze grows with distance from focus.
+      // Slight haze that grows with distance from focus.
       float haze = hazeAmount * smoothstep(0.15, 1.1, dist);
       col = mix(col, hazeColor, haze);
 
-      // Grade: contrast, saturation, vignette.
+      // Contrast and saturation (kept near neutral).
       col = (col - 0.5) * contrast + 0.5;
       float g = luma(col);
       col = mix(vec3(g), col, saturation);
+
+      // Sensor grain: stronger in shadows, re-rolled every frame so it reads as noise, not a texture.
+      float n = hash12(gl_FragCoord.xy + vec2(fract(time * 0.61) * 97.0, fract(time * 0.37) * 53.0)) - 0.5;
+      col += n * grain * (1.0 - smoothstep(0.25, 0.95, g));
+
+      // Soft vignette.
       vec2 v = vUv - 0.5;
       col *= 1.0 - vignette * dot(v, v) * 2.0;
 
-      gl_FragColor = vec4(max(col, vec3(0.0)), 1.0);
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }
   `
 };
 
-const BLOB_TEX_SIZE = 128;
-const BLOB_MAX_SPAN = 2.5; // skip contact shadows under room-scale splats
-
 export function createVisuals(ctx) {
   const { renderer, scene, camera, controls, contentRoot, dirLight } = ctx;
+  const maxEffectPR = ctx.maxEffectPixelRatio ?? DEFAULT_MAX_EFFECT_PR;
+  const canvas = renderer.domElement;
 
   let enabled = false;
   let composer = null;
@@ -176,6 +257,16 @@ export function createVisuals(ctx) {
   let grade = null;
   let envTex = null;
   let blobTex = null;
+
+  let tier = 0;
+  let timeSec = 0;
+  let frameMs = FRAME_TARGET_MS;
+  let overloadTime = 0;
+  let settle = 0;
+  let wasInXR = false;
+  let contextLost = false;
+  let saved = null;          // renderer and light state from before Realism was turned on
+  let addedTarget = false;
 
   const blobGroup = new THREE.Group();
   blobGroup.visible = false;
@@ -186,16 +277,12 @@ export function createVisuals(ctx) {
 
   // Key light direction, from the scene origin toward the light.
   const lightDir = dirLight.position.clone().normalize();
-  if (!dirLight.target.parent) scene.add(dirLight.target);
-  dirLight.shadow.mapSize.set(2048, 2048);
-  dirLight.shadow.bias = -0.0004;
-  dirLight.shadow.normalBias = 0.02;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const tmpBox = new THREE.Box3();
   const fitBox = new THREE.Box3();
   const tmpA = new THREE.Vector3();
   const tmpB = new THREE.Vector3();
+  const tmpSize = new THREE.Vector2();
 
   let lastItems = [];
   let blobTimer = 0;
@@ -368,29 +455,55 @@ export function createVisuals(ctx) {
     }
   }
 
+  // Effects render at the device pixel ratio, capped, then scaled by the current quality tier.
+  function effectPixelRatio() {
+    const base = Math.min(renderer.getPixelRatio(), maxEffectPR);
+    return Math.max(0.5, base * TIERS[tier].scale);
+  }
+
+  function applyTierUniforms() {
+    if (!grade) return;
+    grade.uniforms.blurAmount.value = TIERS[tier].blur ? BLUR_AMOUNT : 0;
+  }
+
   function ensureComposer() {
     if (composer) return;
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     composer = new EffectComposer(renderer, rt);
     composer.addPass(new RenderPass(scene, camera));
-    bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.34, 0.5, 0.82); // light bleed
+    bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.5, 0.85); // light bleed
     composer.addPass(bloom);
     godRays = new ShaderPass(GodRaysShader);
     composer.addPass(godRays);
-    grade = new ShaderPass(RealismGradeShader);
+    composer.addPass(new OutputPass()); // tone mapping and sRGB encode
+    grade = new ShaderPass(RealismGradeShader); // camera look, on display-referred pixels
     composer.addPass(grade);
-    composer.addPass(new OutputPass());
+    applyTierUniforms();
     setSize();
+  }
+
+  function dropComposer() {
+    try {
+      composer?.dispose();
+      bloom?.dispose();
+      godRays?.material?.dispose();
+      grade?.material?.dispose();
+    } catch {
+      // The GPU context may already be gone. Nothing else to free.
+    }
+    composer = null;
+    bloom = null;
+    godRays = null;
+    grade = null;
   }
 
   function setSize() {
     if (!composer) return;
-    const pr = renderer.getPixelRatio();
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const pr = effectPixelRatio();
+    renderer.getSize(tmpSize); // CSS pixels
     composer.setPixelRatio(pr);
-    composer.setSize(w, h);
-    grade.uniforms.resolution.value.set(w * pr, h * pr);
+    composer.setSize(tmpSize.x, tmpSize.y);
+    grade.uniforms.resolution.value.set(tmpSize.x * pr, tmpSize.y * pr);
   }
 
   // Per-frame screen-space parameters: focus point (orbit target) and sun position for god rays.
@@ -400,7 +513,7 @@ export function createVisuals(ctx) {
 
     camera.getWorldDirection(tmpB);
     const facing = lightDir.dot(tmpB); // > 0: the key light's source is in front of the camera
-    if (facing > 0.05) {
+    if (TIERS[tier].godRays && facing > 0.05) {
       tmpA.copy(camera.position).addScaledVector(lightDir, 1000).project(camera);
       godRays.uniforms.sunUV.value.set(tmpA.x * 0.5 + 0.5, tmpA.y * 0.5 + 0.5);
       const off = Math.max(Math.abs(tmpA.x), Math.abs(tmpA.y));
@@ -429,11 +542,91 @@ export function createVisuals(ctx) {
     }
   }
 
+  // Step down one tier if frames stay slow. Never steps back up on its own, which avoids oscillation.
+  function setTier(next) {
+    const t = Math.min(TIERS.length - 1, Math.max(0, next));
+    if (t === tier) return;
+    tier = t;
+    applyTierUniforms();
+    setSize();
+    settle = SETTLE_SECONDS;
+    frameMs = FRAME_TARGET_MS;
+    overloadTime = 0;
+  }
+
+  function adaptQuality(dt) {
+    // Ignore long gaps (tab switches, debugger pauses).
+    if (!(dt > 0) || dt > 0.25) return;
+    frameMs += (dt * 1000 - frameMs) * 0.1;
+    if (frameMs > OVERLOAD_MS) {
+      overloadTime += dt;
+      if (overloadTime > OVERLOAD_SECONDS) setTier(tier + 1);
+    } else {
+      overloadTime = Math.max(0, overloadTime - dt);
+    }
+  }
+
+  function captureRenderer() {
+    if (saved) return;
+    saved = {
+      toneMapping: renderer.toneMapping,
+      exposure: renderer.toneMappingExposure,
+      shadowEnabled: renderer.shadowMap.enabled,
+      shadowType: renderer.shadowMap.type,
+      castShadow: dirLight.castShadow,
+      mapW: dirLight.shadow.mapSize.x,
+      mapH: dirLight.shadow.mapSize.y,
+      bias: dirLight.shadow.bias,
+      normalBias: dirLight.shadow.normalBias,
+      lightPos: dirLight.position.clone(),
+      targetPos: dirLight.target.position.clone()
+    };
+  }
+
+  function restoreRenderer() {
+    if (!saved) return;
+    renderer.toneMapping = saved.toneMapping;
+    renderer.toneMappingExposure = saved.exposure;
+    renderer.shadowMap.type = saved.shadowType;
+    renderer.shadowMap.enabled = saved.shadowEnabled;
+    renderer.shadowMap.needsUpdate = true;
+    dirLight.castShadow = saved.castShadow;
+    dirLight.shadow.mapSize.set(saved.mapW, saved.mapH);
+    dirLight.shadow.bias = saved.bias;
+    dirLight.shadow.normalBias = saved.normalBias;
+    dirLight.position.copy(saved.lightPos);
+    dirLight.target.position.copy(saved.targetPos);
+    dirLight.target.updateMatrixWorld();
+    if (addedTarget) {
+      scene.remove(dirLight.target);
+      addedTarget = false;
+    }
+    shadowOn = false;
+    saved = null;
+  }
+
   function setEnabled(on) {
     on = !!on;
     if (on === enabled) return;
     enabled = on;
     if (on) {
+      captureRenderer();
+      if (!dirLight.target.parent) {
+        scene.add(dirLight.target);
+        addedTarget = true;
+      }
+      renderer.toneMapping = TONE_MAPPING;
+      renderer.toneMappingExposure = 1.0;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      dirLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+      dirLight.shadow.bias = -0.0004;
+      dirLight.shadow.normalBias = 0.02;
+
+      tier = 0;
+      frameMs = FRAME_TARGET_MS;
+      overloadTime = 0;
+      settle = SETTLE_SECONDS;
+
       lastItems = items().slice();
       applyMaterialState(true);
       fitShadowToContent();
@@ -442,9 +635,11 @@ export function createVisuals(ctx) {
       blobTimer = 0;
       refreshBlobs();
     } else {
+      dropComposer();
       setShadowMaps(false);
       applyMaterialState(false);
       blobGroup.visible = false;
+      restoreRenderer();
     }
   }
 
@@ -453,38 +648,85 @@ export function createVisuals(ctx) {
       renderer.render(scene, camera);
       return;
     }
-    pollItems(dt);
+    if (contextLost) return;
+
     const inXR = renderer.xr.isPresenting;
+    if (inXR !== wasInXR) {
+      wasInXR = inXR;
+      settle = SETTLE_SECONDS;
+    }
+    pollItems(dt);
     setShadowMaps(!inXR);
     if (inXR) {
       renderer.render(scene, camera);
       return;
     }
-    ensureComposer();
-    updateScreenUniforms();
-    composer.render(dt);
+
+    timeSec += dt;
+    if (settle > 0) settle -= dt;
+    else adaptQuality(dt);
+
+    try {
+      ensureComposer();
+      updateScreenUniforms();
+      grade.uniforms.time.value = timeSec;
+      composer.render(dt);
+    } catch (err) {
+      console.error('[visuals] Realism turned off after a render error:', err);
+      dropComposer();
+      try {
+        setEnabled(false);
+      } catch {
+        // Keep going: the direct render below still draws the scene.
+      }
+      renderer.render(scene, camera);
+    }
   }
 
   function refresh() {
     lastItems = [];
   }
 
+  function onContextLost(e) {
+    e.preventDefault(); // allow the browser to restore the context
+    contextLost = true;
+    dropComposer();
+  }
+
+  function onContextRestored() {
+    contextLost = false;
+    if (!enabled) return;
+    // The environment texture lived on the old GPU context. Rebuild it and re-apply materials.
+    envTex?.dispose();
+    envTex = null;
+    applyMaterialState(false);
+    applyMaterialState(true);
+  }
+
+  canvas.addEventListener('webglcontextlost', onContextLost, false);
+  canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+
   function dispose() {
     setEnabled(false);
-    composer?.dispose();
+    canvas.removeEventListener('webglcontextlost', onContextLost);
+    canvas.removeEventListener('webglcontextrestored', onContextRestored);
+    dropComposer();
     for (const m of blobs.values()) {
       m.geometry.dispose();
       m.material.dispose();
     }
     blobs.clear();
     blobTex?.dispose();
+    blobTex = null;
     envTex?.dispose();
+    envTex = null;
     blobGroup.removeFromParent();
   }
 
   return {
     setEnabled,
     isEnabled: () => enabled,
+    getQualityTier: () => tier,
     setSize,
     render,
     refresh,

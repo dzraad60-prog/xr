@@ -453,7 +453,7 @@
   <canvas id="canvas"></canvas>
 
   <input id="fileInput" type="file" multiple accept=".spz,.ply,.glb,.gltf,.vsplat,.splat,.ksplat,.sog,.rad,.fbx,.mp3,.wav,.ogg,.m4a" hidden />
-  <input id="viggleAnimInput" type="file" accept=".glb,.gltf" hidden />
+  <input id="viggleAnimInput" type="file" accept=".glb,.gltf,.fbx" hidden />
   <input id="mixamoAnimInput" type="file" accept=".fbx,.glb,.gltf" hidden />
   <input id="animAudioInput" type="file" accept=".mp3,.wav,.ogg,.m4a,audio/*" hidden />
   <input id="vrArmsInput" type="file" accept=".glb,.gltf" hidden />
@@ -472,14 +472,15 @@
       <button id="vrBtn" class="xr" disabled title="Checking WebXR VR...">VR</button>
       <button id="arBtn" class="xr" disabled title="Checking WebXR AR...">AR</button>
       <select id="vrPreset" title="VR Resolution & Stability Profile">
-        <option value="maxfps">VR: Balanced (1.00x / 160K)</option>
-        <option value="smooth" selected>VR: High Crisp (1.15x / 260K)</option>
-        <option value="ultrasharp">VR: Ultra HD (1.30x / 340K)</option>
+        <option value="maxfps">VR: Balanced (1.00x / 220K)</option>
+        <option value="smooth" selected>VR: Smooth HD (1.12x / 300K)</option>
+        <option value="ultrasharp">VR: Ultra HD (1.22x / 420K)</option>
         <option value="nograin">VR: Zero-Grain Full (1.15x)</option>
       </select>
+      <button id="realismBtn" title="Toggle Realism Effects (Light Bleed, Light Edges, God Rays, Shadows, Reflections, Fog, Depth Blur) [R]">Realism: OFF</button>
       <button id="vrArmsBtn" title="Optional: Load custom rigged arms/hands .glb for VR hand tracking">+ VR Hands GLB</button>
       <button id="collisionBtn" class="active" title="Toggle splat floor & obstacle collisions">Collide: ON</button>
-      <button id="autoPerfBtn" class="active" title="Automatically adapt LOD & sort interval on large scenes">Auto-Perf: ON</button>
+      <button id="autoPerfBtn" class="active" title="Automatically adapt LOD smoothly on large scenes">Auto-Perf: ON</button>
       <button id="flipBtn" title="Flip selected object (or scene) 180° X [X]">Flip Y</button>
       <button id="frameBtn" title="Frame scene [F]">Frame</button>
       <button id="clearBtn">Clear</button>
@@ -489,8 +490,8 @@
       </label>
       <select id="dprSelect" title="Desktop Resolution Scale">
         <option value="1">1.0x</option>
-        <option value="1.5">1.5x</option>
-        <option value="2" selected>2.0x (HD)</option>
+        <option value="1.5" selected>1.5x (HD)</option>
+        <option value="2">2.0x (Ultra)</option>
         <option value="native">Native</option>
       </select>
     </div>
@@ -591,13 +592,13 @@
       <div class="formats">
         <span>.spz</span><span>.ply</span><span>.glb</span><span>.vsplat</span><span>.fbx</span><span>.splat</span><span>.mp3</span>
       </div>
-      <p>Classify Objects/Characters/Scenes, realistic hand & character physics, full IK, & full-length MP3 lip-sync.</p>
+      <p>Classify Objects/Characters/Scenes, realistic hand & character physics, full IK, Realism FX, & MP3 lip-sync.</p>
       <button id="dropOpenBtn" class="primary">Choose File(s)</button>
     </div>
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; R: Realism FX &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up) &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
   </div>
 
@@ -633,6 +634,7 @@
     import { createVRToolbar } from './toolbar.js';
     import { createIKManager } from './ik.js';
     import { createHandsSystem } from './hands.js';
+    import { createVisualsSystem } from './visuals.js';
     import { applySplatEdits } from './splatedit.js';
 
     const canvas = document.getElementById('canvas');
@@ -682,6 +684,7 @@
     const vrBtn = document.getElementById('vrBtn');
     const arBtn = document.getElementById('arBtn');
     const vrPreset = document.getElementById('vrPreset');
+    const realismBtn = document.getElementById('realismBtn');
     const vrArmsBtn = document.getElementById('vrArmsBtn');
     const collisionBtn = document.getElementById('collisionBtn');
     const autoPerfBtn = document.getElementById('autoPerfBtn');
@@ -714,7 +717,6 @@
       toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
     }
 
-    // Keep #scenePanel dynamically positioned BELOW #hud so VR/AR buttons are NEVER covered!
     function syncScenePanelTop() {
       const rect = hud.getBoundingClientRect();
       const topPx = Math.max(54, Math.ceil(rect.bottom) + 8);
@@ -746,7 +748,7 @@
       updateScenePanelVisibility();
     };
 
-    // 1. WebGLRenderer tuned for high clarity + smooth VR frame pacing
+    // 1. WebGLRenderer tuned for clean resolution & smooth VR frame pacing
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: false,
@@ -757,26 +759,26 @@
     });
     renderer.shadowMap.enabled = false;
     renderer.toneMapping = THREE.NoToneMapping;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
 
-    let dynamicDprScale = 1.0;
     function applyDPR() {
       if (renderer.xr.isPresenting) return;
       const val = dprSelect.value;
-      const baseDpr = val === 'native'
+      const dpr = val === 'native'
         ? window.devicePixelRatio
         : Math.min(window.devicePixelRatio, parseFloat(val));
-      renderer.setPixelRatio(Math.max(0.75, baseDpr * dynamicDprScale));
+      renderer.setPixelRatio(Math.max(1.0, dpr));
       renderer.setSize(window.innerWidth, window.innerHeight, false);
+      visualsSystem?.onResize();
     }
-    applyDPR();
 
     // 2. Scene, XR Rig, Lighting
     const scene = new THREE.Scene();
     const bgColor = new THREE.Color(0x040507);
     scene.background = bgColor;
-    scene.environmentIntensity = 0.26;
+    scene.environmentIntensity = 0.28;
 
     const xrRig = new THREE.Group();
     scene.add(xrRig);
@@ -811,30 +813,30 @@
 
     const hemiLight = new THREE.HemisphereLight(0xa5b4fc, 0x0f172a, 0.28);
     scene.add(hemiLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.68);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.72);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.24);
     rimLight.position.set(-4, 4, -6);
     scene.add(rimLight);
 
-    // 3. SparkRenderer
+    // 3. SparkRenderer (Balanced anti-aliased splats + efficient LoD pixel sizing!)
     const spark = new SparkRenderer({
       renderer,
       preUpdate: false,
       sortRadial: true,
       maxStdDev: Math.sqrt(5.0),
-      maxPixelRadius: 140,
+      maxPixelRadius: 128,
       minAlpha: 2.0 / 255,
-      clipXY: 1.18,
-      lodRenderScale: 1.05,
-      coneFov0: 100,
-      coneFov: 160,
-      coneFoveate: 0.82,
-      behindFoveate: 0.40,
+      clipXY: 1.20,
+      lodRenderScale: 1.20,
+      coneFov0: 180,
+      coneFov: 180,
+      coneFoveate: 1.0,
+      behindFoveate: 0.45,
       focalAdjustment: 1.0,
       preBlurAmount: 0.0,
-      blurAmount: 0.22
+      blurAmount: 0.28
     });
     scene.add(spark);
 
@@ -843,24 +845,24 @@
 
     const VR_PRESETS = {
       maxfps: {
-        scale: 1.00, lodSplatCount: 160_000, lodRenderScale: 1.35,
-        maxStdDev: Math.sqrt(4.5), maxPixelRadius: 82, minAlpha: 3.5 / 255, maxSh: 0,
-        coneFov0: 88, coneFov: 148, coneFoveate: 0.68, behindFoveate: 0.30, minSortIntervalMs: 20
+        scale: 1.00, foveation: 0.45, lodSplatCount: 220_000, lodRenderScale: 1.45,
+        maxStdDev: Math.sqrt(4.6), maxPixelRadius: 88, minAlpha: 3.0 / 255, maxSh: 1,
+        coneFov0: 92, coneFov: 152, coneFoveate: 0.75, behindFoveate: 0.35, minSortIntervalMs: 14
       },
       smooth: {
-        scale: 1.15, lodSplatCount: 260_000, lodRenderScale: 1.10,
-        maxStdDev: Math.sqrt(4.9), maxPixelRadius: 96, minAlpha: 2.2 / 255, maxSh: 1,
-        coneFov0: 105, coneFov: 165, coneFoveate: 0.85, behindFoveate: 0.45, minSortIntervalMs: 14
+        scale: 1.12, foveation: 0.35, lodSplatCount: 300_000, lodRenderScale: 1.25,
+        maxStdDev: Math.sqrt(5.0), maxPixelRadius: 102, minAlpha: 2.0 / 255, maxSh: 1,
+        coneFov0: 108, coneFov: 168, coneFoveate: 0.86, behindFoveate: 0.45, minSortIntervalMs: 12
       },
       ultrasharp: {
-        scale: 1.30, lodSplatCount: 340_000, lodRenderScale: 1.00,
-        maxStdDev: Math.sqrt(5.1), maxPixelRadius: 108, minAlpha: 2.0 / 255, maxSh: 1,
-        coneFov0: 112, coneFov: 170, coneFoveate: 0.88, behindFoveate: 0.50, minSortIntervalMs: 14
+        scale: 1.22, foveation: 0.25, lodSplatCount: 420_000, lodRenderScale: 1.10,
+        maxStdDev: Math.sqrt(5.2), maxPixelRadius: 112, minAlpha: 1.8 / 255, maxSh: 2,
+        coneFov0: 116, coneFov: 172, coneFoveate: 0.90, behindFoveate: 0.50, minSortIntervalMs: 10
       },
       nograin: {
-        scale: 1.15, lodSplatCount: 520_000, lodRenderScale: 1.00,
-        maxStdDev: Math.sqrt(5.2), maxPixelRadius: 108, minAlpha: 1.8 / 255, maxSh: 1,
-        coneFov0: 180, coneFov: 180, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 0
+        scale: 1.15, foveation: 0.20, lodSplatCount: 540_000, lodRenderScale: 1.02,
+        maxStdDev: Math.sqrt(5.3), maxPixelRadius: 116, minAlpha: 1.6 / 255, maxSh: 2,
+        coneFov0: 180, coneFov: 180, coneFoveate: 1.0, behindFoveate: 1.0, minSortIntervalMs: 8
       }
     };
 
@@ -877,51 +879,53 @@
       });
     }
 
-    function applyVRSettings() {
+    function applyVRSettings(updateGenerators = true) {
       const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
+      try { renderer.xr.setFoveation(p.foveation); } catch {}
       spark.preUpdate = false;
       spark.lodSplatCount = p.lodSplatCount;
       spark.lodRenderScale = p.lodRenderScale;
       spark.maxStdDev = p.maxStdDev;
       spark.maxPixelRadius = p.maxPixelRadius;
       spark.minAlpha = p.minAlpha;
-      spark.clipXY = 1.18;
-      spark.blurAmount = 0.22;
+      spark.clipXY = 1.20;
+      spark.blurAmount = visualsSystem?.isEnabled() ? 0.34 : 0.28;
       spark.coneFov0 = p.coneFov0;
       spark.coneFov = p.coneFov;
       spark.coneFoveate = p.coneFoveate;
       spark.behindFoveate = p.behindFoveate;
       spark.minSortIntervalMs = p.minSortIntervalMs;
-      setSplatsMaxSh(p.maxSh);
+      if (updateGenerators) setSplatsMaxSh(p.maxSh);
     }
 
-    function applyDesktopSettings() {
+    function applyDesktopSettings(updateGenerators = true) {
       spark.preUpdate = false;
       const totalSplats = getTotalSplatCount();
-      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 1_800_000) ? 1_500_000 : undefined;
-      spark.lodRenderScale = 1.05;
+      spark.lodSplatCount = (autoPerfEnabled && totalSplats > 1_400_000) ? 1_200_000 : undefined;
+      spark.lodRenderScale = 1.20;
       spark.maxStdDev = Math.sqrt(5.0);
-      spark.maxPixelRadius = 140;
+      spark.maxPixelRadius = 128;
       spark.minAlpha = 2.0 / 255;
-      spark.clipXY = 1.18;
-      spark.blurAmount = 0.22;
-      spark.coneFov0 = 100;
-      spark.coneFov = 160;
-      spark.coneFoveate = 0.82;
-      spark.behindFoveate = 0.40;
-      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 1_800_000) ? 10 : 0;
-      setSplatsMaxSh(null);
+      spark.clipXY = 1.20;
+      spark.blurAmount = visualsSystem?.isEnabled() ? 0.34 : 0.28;
+      spark.coneFov0 = 180;
+      spark.coneFov = 180;
+      spark.coneFoveate = 1.0;
+      spark.behindFoveate = 0.45;
+      spark.minSortIntervalMs = (autoPerfEnabled && totalSplats > 1_400_000) ? 8 : 0;
+      if (updateGenerators) setSplatsMaxSh(null);
     }
 
     vrPreset.onchange = () => {
-      if (renderer.xr.isPresenting) applyVRSettings();
+      if (renderer.xr.isPresenting) applyVRSettings(true);
     };
 
     renderer.xr.addEventListener('sessionstart', () => {
       const session = renderer.xr.getSession();
-      try { renderer.xr.setFoveation(0.85); } catch {}
       gizmoHelper.visible = false;
-      applyVRSettings();
+      perfTier = 0;
+      lastPerfSwitchTime = performance.now();
+      applyVRSettings(true);
 
       const spanZ = Math.max(2.0, sceneBounds.max.z - sceneBounds.min.z);
       xrRig.position.set(0, 0, Math.min(2.8, Math.max(1.2, spanZ * 0.26)));
@@ -941,8 +945,9 @@
       xrRig.position.set(0, 0, 0);
       xrRig.rotation.set(0, 0, 0);
       if (selectedItem && gizmoMode !== 'off') gizmoHelper.visible = true;
-      dynamicDprScale = 1.0;
-      applyDesktopSettings();
+      perfTier = 0;
+      lastPerfSwitchTime = performance.now();
+      applyDesktopSettings(true);
       applyDPR();
       vrToolbar.onSessionEnd();
       handsSystem.onSessionEnd();
@@ -985,25 +990,22 @@
     function applyExposure() {
       const exp = parseFloat(expSlider.value);
       expVal.textContent = exp.toFixed(2);
-      hemiLight.intensity = 0.32 * exp;
-      dirLight.intensity = 0.78 * exp;
-      rimLight.intensity = 0.26 * exp;
-      scene.environmentIntensity = 0.30 * exp;
+      visualsSystem?.applyLightingProfile();
       contentRoot.traverse((node) => {
         if (node instanceof SplatMesh && node.recolor) {
           node.recolor.setScalar(exp);
         }
       });
     }
-    applyExposure();
     expSlider.oninput = applyExposure;
 
     // ------------------------------------------------------------------
-    // Auto-Performance Throttler
+    // Glitch-Free Auto-Performance Throttler (No resizes, no shader recompiles!)
     // ------------------------------------------------------------------
     let autoPerfEnabled = true;
-    let avgFrameMs = 16.6;
+    let avgFrameMs = 14.0;
     let perfTier = 0;
+    let lastPerfSwitchTime = 0;
 
     autoPerfBtn.onclick = () => {
       autoPerfEnabled = !autoPerfEnabled;
@@ -1011,10 +1013,9 @@
       autoPerfBtn.classList.toggle('active', autoPerfEnabled);
       if (!autoPerfEnabled) {
         perfTier = 0;
-        dynamicDprScale = 1.0;
         perfDot.style.background = 'var(--good)';
-        if (renderer.xr.isPresenting) applyVRSettings();
-        else { applyDesktopSettings(); applyDPR(); }
+        if (renderer.xr.isPresenting) applyVRSettings(false);
+        else applyDesktopSettings(false);
       }
     };
 
@@ -1024,18 +1025,23 @@
       return n;
     }
 
-    function updateAutoPerformance(rawDtMs) {
+    function updateAutoPerformance(now, rawDtMs) {
       if (!autoPerfEnabled) return;
-      avgFrameMs = avgFrameMs * 0.92 + rawDtMs * 0.08;
+      const clampedMs = Math.min(rawDtMs, 45.0);
+      avgFrameMs = avgFrameMs * 0.94 + clampedMs * 0.06;
+      if (now - lastPerfSwitchTime < 2500) return;
+
       const inXR = renderer.xr.isPresenting;
-      const badThreshold = inXR ? 17.5 : 28.0;
-      const goodThreshold = inXR ? 12.0 : 18.0;
+      const badThreshold = inXR ? 18.5 : 28.0;
+      const goodThreshold = inXR ? 12.0 : 17.0;
 
       if (avgFrameMs > badThreshold && perfTier < 2) {
         perfTier++;
+        lastPerfSwitchTime = now;
         applyPerfTier(perfTier);
       } else if (avgFrameMs < goodThreshold && perfTier > 0) {
         perfTier--;
+        lastPerfSwitchTime = now;
         applyPerfTier(perfTier);
       }
     }
@@ -1046,33 +1052,27 @@
       if (inXR) {
         const p = VR_PRESETS[vrPreset.value] || VR_PRESETS.smooth;
         if (tier === 0) {
-          applyVRSettings();
+          applyVRSettings(false);
         } else if (tier === 1) {
-          spark.lodSplatCount = Math.min(p.lodSplatCount, 185_000);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 20);
-          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 84);
+          spark.lodSplatCount = Math.min(p.lodSplatCount, 220_000);
+          spark.lodRenderScale = Math.max(p.lodRenderScale, 1.40);
+          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 16);
         } else {
-          spark.lodSplatCount = Math.min(p.lodSplatCount, 130_000);
-          spark.minSortIntervalMs = Math.max(p.minSortIntervalMs, 28);
-          spark.maxPixelRadius = Math.min(p.maxPixelRadius, 70);
-          setSplatsMaxSh(0);
+          spark.lodSplatCount = Math.min(p.lodSplatCount, 165_000);
+          spark.lodRenderScale = 1.60;
+          spark.minSortIntervalMs = 20;
         }
       } else {
         if (tier === 0) {
-          dynamicDprScale = 1.0;
-          applyDesktopSettings();
-          applyDPR();
+          applyDesktopSettings(false);
         } else if (tier === 1) {
-          dynamicDprScale = 0.85;
-          spark.lodSplatCount = 1_200_000;
-          spark.minSortIntervalMs = 12;
-          applyDPR();
+          spark.lodSplatCount = 1_000_000;
+          spark.lodRenderScale = 1.35;
+          spark.minSortIntervalMs = 10;
         } else {
-          dynamicDprScale = 0.72;
-          spark.lodSplatCount = 800_000;
-          spark.minSortIntervalMs = 20;
-          spark.maxPixelRadius = 96;
-          applyDPR();
+          spark.lodSplatCount = 750_000;
+          spark.lodRenderScale = 1.55;
+          spark.minSortIntervalMs = 14;
         }
       }
     }
@@ -1209,7 +1209,6 @@
       obj.rotation.x = Math.abs(obj.rotation.x) < 0.01 ? Math.PI : 0;
       obj.updateMatrixWorld(true);
 
-      // Re-ground bottom of the flipped item back onto y = 0 so it never sinks underground!
       const b = computeRawBounds(obj, targetItem.type === 'VSPLAT');
       if (!b.isEmpty()) {
         obj.position.y -= b.min.y;
@@ -1223,6 +1222,7 @@
         clampAndMoveItem(targetItem, obj.position, true);
       }
       handsSystem.invalidateItemCollider(targetItem);
+      visualsSystem?.onSceneChanged();
       syncInspectorInputs();
       vrToolbar?.markDirty();
       if (!renderer.xr.isPresenting) frameObject(obj);
@@ -1405,7 +1405,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Web Audio Buffer Player (Plays full MP3 smoothly without looping first 3-5s!)
+    // Web Audio Buffer Player (Full-Length MP3 Lip-Sync)
     // ------------------------------------------------------------------
     let audioCtx = null;
 
@@ -1539,7 +1539,7 @@
       src.playbackRate.value = safeRate;
       src.connect(entry.analyser);
       src.onended = () => {
-        if (entry.sourceNode !== src) return; // stopped or replaced on purpose
+        if (entry.sourceNode !== src) return;
         entry.sourceNode = null;
         entry.isPlaying = false;
         entry.finished = true;
@@ -1782,6 +1782,34 @@
     let selectedItem = null;
 
     // ------------------------------------------------------------------
+    // Visuals / Realism FX System (visuals.js)
+    // ------------------------------------------------------------------
+    const visualsSystem = createVisualsSystem({
+      scene,
+      renderer,
+      camera,
+      spark,
+      contentRoot,
+      hemiLight,
+      dirLight,
+      rimLight,
+      getItems: () => sceneItems,
+      getSelected: () => selectedItem,
+      getFloorYAt,
+      getSceneBounds: () => sceneBounds,
+      getControlsTarget: () => controls.target,
+      getExposure: () => parseFloat(expSlider.value) || 0.8,
+      onStateChanged: (isOn) => {
+        realismBtn.textContent = `Realism: ${isOn ? 'ON' : 'OFF'}`;
+        realismBtn.classList.toggle('active-green', isOn);
+      }
+    });
+
+    realismBtn.onclick = () => visualsSystem.toggle();
+    applyDPR();
+    applyExposure();
+
+    // ------------------------------------------------------------------
     // IK + Hands Systems (ik.js + hands.js)
     // ------------------------------------------------------------------
     const viewerWorldPosTmp = new THREE.Vector3();
@@ -1802,8 +1830,7 @@
       onModeChanged: () => {
         syncModeButtonsUI();
         vrToolbar?.markDirty();
-      },
-      onDesktopGrab: (on) => { controls.enabled = !on; }
+      }
     });
 
     const handsSystem = createHandsSystem({
@@ -1858,15 +1885,6 @@
       syncModeButtonsUI();
     };
 
-    // Tell the user right away when a character has no usable limb joints for IK
-    function reportIkRig(item) {
-      const ik = item?.ik;
-      if (!ik) return;
-      if (!Object.keys(ik.handles).length) {
-        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See the [VSPLAT Bridge] console log.`, true);
-      }
-    }
-
     function setItemClassification(item, cls) {
       if (!item || !['object', 'character', 'scene'].includes(cls)) return;
       const prev = item.classification;
@@ -1876,7 +1894,6 @@
 
       if (cls === 'character') {
         ikManager.attachCharacter(item);
-        reportIkRig(item);
       } else {
         ikManager.detachCharacter(item);
       }
@@ -1896,6 +1913,7 @@
         rebuildSceneCollision();
         reClampAllCharacters();
       }
+      visualsSystem.onSceneChanged();
       renderScenePanel();
       renderInspector();
       vrToolbar?.markDirty();
@@ -2114,12 +2132,21 @@
       item.animClock = 0;
       if (item.timeScale === 0) item.timeScale = 1.0;
 
-      if (item.type === 'VSPLAT' && entry.kind === 'retarget') {
-        // Joints are driven by ikManager.sampleRetargetedClip in the render loop; engine stays idle
-      } else if (item.type === 'VSPLAT') {
-        // Ask the engine to loop; a non-looping clip freezes on its last frame (static pose)
-        try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
-        if (typeof item.object.time === 'number') item.object.time = 0;
+      if (item.type === 'VSPLAT') {
+        if (entry.kind === 'retargeted') {
+          const retargetRoot = ikManager.getViggleRetargetRoot(item);
+          if (!item.mixer || item.mixer.getRoot() !== retargetRoot) {
+            item.mixer = new THREE.AnimationMixer(retargetRoot);
+          }
+          item.mixer.stopAllAction();
+          const action = item.mixer.clipAction(entry.clip);
+          action.reset().play();
+          action.paused = false;
+        } else {
+          if (item.mixer) item.mixer.stopAllAction();
+          try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
+          if (typeof item.object.time === 'number') item.object.time = 0;
+        }
       } else if (item.type === 'GLB') {
         if (!item.mixer) item.mixer = new THREE.AnimationMixer(item.object);
         item.mixer.stopAllAction();
@@ -2159,7 +2186,7 @@
         animBoxEl.style.display = 'flex';
         const isVSplat = selectedItem.type === 'VSPLAT';
         animTitleEl.textContent = isVSplat ? 'Viggle Anim & Voice' : 'Character Anim & Voice';
-        loadAnimBtn.textContent = isVSplat ? '+ Viggle GLB Anim' : '+ Mixamo FBX Anim';
+        loadAnimBtn.textContent = isVSplat ? '+ Viggle Anim (.glb / .fbx)' : '+ Mixamo FBX Anim';
         loadAnimBtn.onclick = () => (isVSplat ? viggleAnimInput : mixamoAnimInput).click();
         syncSpeedUI();
 
@@ -2246,7 +2273,8 @@
       if (item.classification === 'scene') rebuildSceneCollision();
       if (!selectedItem && sceneItems.length > 0) selectedItem = sceneItems[sceneItems.length - 1];
 
-      if (!renderer.xr.isPresenting) applyDesktopSettings();
+      if (!renderer.xr.isPresenting) applyDesktopSettings(true);
+      visualsSystem.onSceneChanged();
       updateInfoBadge();
       renderScenePanel();
       renderInspector();
@@ -2316,6 +2344,7 @@
         disposeObject(item.object);
       }
       rebuildSceneCollision();
+      visualsSystem.onSceneChanged();
       updateInfoBadge();
       renderScenePanel();
       renderInspector();
@@ -2324,12 +2353,13 @@
     }
 
     // ------------------------------------------------------------------
-    // Mixamo Bone Retargeting + Viggle Animation Loading
+    // Bone Retargeting + Viggle Animation Loading (MetaHuman + Mixamo + FBX)
     // ------------------------------------------------------------------
     const BONE_ALIASES = {
       pelvis: 'hips', hip: 'hips', root: 'hips',
-      abdomen: 'spine', waist: 'spine',
-      chest: 'spine1', upperchest: 'spine2',
+      abdomen: 'spine', waist: 'spine', spine01: 'spine',
+      chest: 'spine1', spine02: 'spine1', upperchest: 'spine2', spine03: 'spine2',
+      neck01: 'neck',
       collarl: 'leftshoulder', claviclel: 'leftshoulder', lclavicle: 'leftshoulder', shoulderl: 'leftshoulder',
       collarr: 'rightshoulder', clavicler: 'rightshoulder', rclavicle: 'rightshoulder', shoulderr: 'rightshoulder',
       upperarml: 'leftarm', lupperarm: 'leftarm', arml: 'leftarm',
@@ -2344,8 +2374,8 @@
       calfr: 'rightleg', shinr: 'rightleg', lowerlegr: 'rightleg', rcalf: 'rightleg',
       footl: 'leftfoot', lfoot: 'leftfoot',
       footr: 'rightfoot', rfoot: 'rightfoot',
-      toel: 'lefttoebase', toebasel: 'lefttoebase',
-      toer: 'righttoebase', toebaser: 'righttoebase'
+      balll: 'lefttoebase', toel: 'lefttoebase', toebasel: 'lefttoebase',
+      ballr: 'righttoebase', toer: 'righttoebase', toebaser: 'righttoebase'
     };
 
     function canonicalBoneKey(rawName) {
@@ -2362,9 +2392,10 @@
     function retargetMixamoClipToGLB(targetRoot, fbxRoot, sourceClip) {
       const sourceByKey = new Map();
       fbxRoot.traverse((o) => {
-        if (o.isBone) {
+        if (o.isBone || o.isObject3D) {
+          if (o === fbxRoot) return;
           const k = canonicalBoneKey(o.name);
-          if (!sourceByKey.has(k)) sourceByKey.set(k, o.name);
+          if (k && !sourceByKey.has(k)) sourceByKey.set(k, o.name);
         }
       });
 
@@ -2381,7 +2412,7 @@
         }
       });
 
-      if (Object.keys(names).length === 0) throw new Error('No matching humanoid bones found between GLB and FBX.');
+      if (Object.keys(names).length === 0) throw new Error('No matching humanoid bones found for retargeting.');
       if (!targetHipName) targetHipName = Object.keys(names)[0];
 
       const savedPos = targetRoot.position.clone();
@@ -2429,7 +2460,7 @@
         tracks.push(cloned);
       }
       if (tracks.length === 0) throw new Error('Failed to remap animation tracks.');
-      return new THREE.AnimationClip(sourceClip.name || 'MixamoAnim', sourceClip.duration, tracks);
+      return new THREE.AnimationClip(sourceClip.name || 'RetargetedAnim', sourceClip.duration, tracks);
     }
 
     async function applyMixamoAnimation(file, targetItem) {
@@ -2456,68 +2487,80 @@
         for (const srcClip of sourceAnims) {
           const clip = retargetMixamoClipToGLB(targetItem.object, sourceRoot, srcClip);
           const label = sourceAnims.length > 1 ? `${file.name}: ${srcClip.name}` : file.name;
-          targetItem.clips.push({ name: label, clip, audio: null });
+          targetItem.clips.push({ name: label, clip, kind: 'glb', audio: null });
         }
         playItemClip(targetItem, targetItem.clips.length - 1);
         loadTimeEl.textContent = `Applied ${file.name}`;
-        showToast(`Applied Mixamo anim "${file.name}" to ${targetItem.name}`);
+        showToast(`Applied anim "${file.name}" to ${targetItem.name}`);
       } finally {
         URL.revokeObjectURL(url);
       }
     }
 
     async function applyViggleAnimation(file, targetItem) {
-      if (!targetItem || targetItem.type !== 'VSPLAT') {
-        showToast('Select a VSPLAT character first.', true);
+      const target = targetItem?.type === 'VSPLAT'
+        ? targetItem
+        : [...sceneItems].reverse().find((x) => x.type === 'VSPLAT');
+      if (!target) {
+        showToast('Load a VSPLAT character first.', true);
         return;
       }
-      loadTimeEl.textContent = `Loading Viggle clip ${file.name}...`;
+      if (selectedItem !== target) selectItem(target);
+
       const ext = file.name.split('.').pop().toLowerCase();
-      const bytes = await file.arrayBuffer();
+      loadTimeEl.textContent = `Loading Viggle anim ${file.name}...`;
 
-      // 1) The engine's own loader first: Viggle motion exports (GLB/FBX on the MetaHuman rig) are
-      //    meant to be played by the engine itself.
-      let engineErr = null;
-      try {
-        const clip = await new SplatClipLoader().parseAsync(bytes.slice(0));
-        targetItem.clips.push({ name: file.name, clip, audio: null });
-        playItemClip(targetItem, targetItem.clips.length - 1);
-        loadTimeEl.textContent = `Playing ${file.name}`;
-        showToast(`Playing Viggle anim "${file.name}" on ${targetItem.name}`);
-        return;
-      } catch (err) {
-        engineErr = err;
-        console.warn('[Viggle] engine clip loader failed:', err);
-      }
-
-      // 2) Fallback for generic GLB clips: retarget onto the splat's joints by name
       if (ext === 'glb' || ext === 'gltf') {
-        const url = URL.createObjectURL(file);
         try {
-          const gltf = await getGLTFLoader().loadAsync(url);
-          if (!gltf.animations?.length) throw new Error('No animation clips found in this GLB.');
-          if (!targetItem.ik) setItemClassification(targetItem, 'character');
-          if (!targetItem.ik) throw new Error('No joint rig could be built for this splat character.');
-          let first = null;
-          for (const srcClip of gltf.animations) {
-            const clip = ikManager.retargetGltfClip(targetItem, gltf.scene, srcClip, canonicalBoneKey);
-            first = first || clip;
-            targetItem.clips.push({
-              name: gltf.animations.length > 1 ? `${file.name}: ${srcClip.name}` : file.name,
-              clip, audio: null, kind: 'retarget'
-            });
+          const bytes = await file.arrayBuffer();
+          let parsed = await new SplatClipLoader().parseAsync(bytes);
+          if (Array.isArray(parsed)) parsed = parsed[0];
+          else if (parsed && parsed.clip && !parsed.duration) parsed = parsed.clip;
+
+          console.log('[Viggle Clip]', parsed);
+          if (parsed && (parsed.duration > 0 || parsed.tracks || parsed.bones || parsed.joints || parsed.frames)) {
+            target.clips.push({ name: file.name, clip: parsed, kind: 'viggle', audio: null });
+            playItemClip(target, target.clips.length - 1);
+            loadTimeEl.textContent = `Playing ${file.name}`;
+            showToast(`Playing Viggle anim "${file.name}" on ${target.name}`);
+            return;
           }
-          playItemClip(targetItem, targetItem.clips.length - 1);
-          loadTimeEl.textContent = `Playing ${file.name}`;
-          showToast(`Playing "${file.name}" via retarget (${first.matched} of ${first.sourceJoints} joints mapped)`);
-          return;
         } catch (err) {
-          throw new Error(`engine loader: ${engineErr?.message || engineErr}; retarget: ${err.message}`);
-        } finally {
-          URL.revokeObjectURL(url);
+          console.warn('[Viggle Clip] SplatClipLoader failed, trying retarget fallback:', err);
         }
       }
-      throw engineErr;
+
+      const retargetRoot = ikManager.getViggleRetargetRoot(target);
+      if (!target.ik || target.ik.rig.bones.length === 0 || !retargetRoot) {
+        throw new Error('VSPLAT armature bones unavailable for fallback retargeting.');
+      }
+
+      const url = URL.createObjectURL(file);
+      try {
+        let sourceRoot, sourceAnims;
+        if (ext === 'fbx') {
+          const fbx = await (await getFBXLoader()).loadAsync(url);
+          sourceRoot = fbx;
+          sourceAnims = fbx.animations || [];
+        } else {
+          const gltf = await getGLTFLoader().loadAsync(url);
+          sourceRoot = gltf.scene;
+          sourceAnims = gltf.animations || [];
+        }
+        if (!sourceAnims.length) throw new Error('No animation clips found in file.');
+
+        ikManager.syncProxyFromEngine(target);
+        for (const srcClip of sourceAnims) {
+          const clip = retargetMixamoClipToGLB(retargetRoot, sourceRoot, srcClip);
+          const label = sourceAnims.length > 1 ? `${file.name}: ${srcClip.name}` : file.name;
+          target.clips.push({ name: label, clip, kind: 'retargeted', audio: null });
+        }
+        playItemClip(target, target.clips.length - 1);
+        loadTimeEl.textContent = `Playing ${file.name} (retargeted)`;
+        showToast(`Playing "${file.name}" on ${target.name}`);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     }
 
     viggleAnimInput.onchange = async (e) => {
@@ -2537,7 +2580,7 @@
     };
 
     // ------------------------------------------------------------------
-    // Source Loading + splatedit.js + Smart Classification Default
+    // Source Loading + splatedit.js + Smart Animation-Only GLB Detection
     // ------------------------------------------------------------------
     async function sniffPlyHeader(source) {
       if (source instanceof File) return await source.slice(0, 2048).text();
@@ -2594,10 +2637,12 @@
       }
 
       if (ext === 'fbx' && source instanceof File) {
-        const targetGLB = (selectedItem?.type === 'GLB' ? selectedItem : null) ||
-          [...sceneItems].reverse().find((x) => x.type === 'GLB');
-        if (!targetGLB) throw new Error('Load a GLB character first, then drop the Mixamo FBX animation.');
-        await applyMixamoAnimation(source, targetGLB);
+        const targetChar = (selectedItem?.type === 'VSPLAT' || selectedItem?.type === 'GLB')
+          ? selectedItem
+          : [...sceneItems].reverse().find((x) => x.type === 'VSPLAT' || x.type === 'GLB');
+        if (!targetChar) throw new Error('Load a VSPLAT or GLB character first, then drop the FBX animation.');
+        if (targetChar.type === 'VSPLAT') await applyViggleAnimation(source, targetChar);
+        else await applyMixamoAnimation(source, targetChar);
         return;
       }
 
@@ -2655,25 +2700,40 @@
       } else if (ext === 'glb' || ext === 'gltf') {
         await ensureEnvironmentForMesh();
         const url = isFile ? URL.createObjectURL(source) : source;
+        let gltf;
         try {
-          const gltf = await getGLTFLoader().loadAsync(url);
-          rawObj = gltf.scene;
-          itemType = 'GLB';
-          let hasSkeleton = false;
-          rawObj.traverse((o) => { if (o.isBone || o.isSkinnedMesh) hasSkeleton = true; });
-          if (hasSkeleton || (gltf.animations && gltf.animations.length > 0)) {
-            classification = 'character';
-          } else {
-            const b = computeRawBounds(rawObj, false);
-            const sz = b.getSize(new THREE.Vector3());
-            classification = Math.max(sz.x, sz.z) > 6.5 ? 'scene' : 'object';
-          }
-          if (gltf.animations && gltf.animations.length > 0) {
-            mixer = new THREE.AnimationMixer(rawObj);
-            initialClips = gltf.animations.map((c, idx) => ({ name: c.name || `Clip ${idx + 1}`, clip: c, audio: null }));
-          }
+          gltf = await getGLTFLoader().loadAsync(url);
         } finally {
           if (isFile) URL.revokeObjectURL(url);
+        }
+
+        let meshCount = 0;
+        gltf.scene.traverse((o) => { if (o.isMesh || o.isSkinnedMesh) meshCount++; });
+        if (meshCount === 0 && gltf.animations?.length > 0 && isFile) {
+          const targetChar = (selectedItem?.type === 'VSPLAT' || selectedItem?.type === 'GLB')
+            ? selectedItem
+            : [...sceneItems].reverse().find((x) => x.type === 'VSPLAT' || x.type === 'GLB');
+          if (targetChar) {
+            if (targetChar.type === 'VSPLAT') await applyViggleAnimation(source, targetChar);
+            else await applyMixamoAnimation(source, targetChar);
+            return;
+          }
+        }
+
+        rawObj = gltf.scene;
+        itemType = 'GLB';
+        let hasSkeleton = false;
+        rawObj.traverse((o) => { if (o.isBone || o.isSkinnedMesh) hasSkeleton = true; });
+        if (hasSkeleton || (gltf.animations && gltf.animations.length > 0)) {
+          classification = 'character';
+        } else {
+          const b = computeRawBounds(rawObj, false);
+          const sz = b.getSize(new THREE.Vector3());
+          classification = Math.max(sz.x, sz.z) > 6.5 ? 'scene' : 'object';
+        }
+        if (gltf.animations && gltf.animations.length > 0) {
+          mixer = new THREE.AnimationMixer(rawObj);
+          initialClips = gltf.animations.map((c, idx) => ({ name: c.name || `Clip ${idx + 1}`, clip: c, kind: 'glb', audio: null }));
         }
       } else if (ext === 'vsplat') {
         rawObj = await loadVSplat(source);
@@ -2715,7 +2775,6 @@
 
         if (classification === 'character') {
           ikManager.attachCharacter(item);
-          reportIkRig(item);
           const charCount = sceneItems.filter((x) => x.classification === 'character').length - 1;
           const spot = findSpawnSpotNearCenter(charCount);
           finalObj.position.copy(spot);
@@ -2731,7 +2790,8 @@
 
         if (item.type === 'GLB' && item.clips.length > 0) playItemClip(item, 0);
 
-        if (!renderer.xr.isPresenting) applyDesktopSettings();
+        if (!renderer.xr.isPresenting) applyDesktopSettings(true);
+        visualsSystem.onSceneChanged();
         dropzone.classList.remove('empty');
         updateInfoBadge();
         selectItem(item);
@@ -2875,14 +2935,9 @@
     };
 
     // ------------------------------------------------------------------
-    // GitHub Assets: browse a repository and spawn scenes / characters
-    // Repo layout (folders optional; loose files in the root are also listed):
-    //   scenes/      .spz .ply .splat .ksplat .sog .rad .glb .gltf
-    //   characters/  .vsplat .glb .gltf
-    // Uses the public GitHub contents API (60 requests/hour when unauthenticated).
-    // Set GH_DEFAULT_REPO to avoid typing the repo each time.
+    // GitHub Assets
     // ------------------------------------------------------------------
-    const GH_DEFAULT_REPO = '';   // e.g. 'your-name/your-assets'
+    const GH_DEFAULT_REPO = '';
     const GH_DEFAULT_BRANCH = 'main';
     const GH_ASSET_EXT = new Set(['spz', 'ply', 'splat', 'ksplat', 'sog', 'rad', 'glb', 'gltf', 'vsplat']);
 
@@ -2939,7 +2994,6 @@
       closeGhModal();
       loadTimeEl.textContent = `Fetching ${asset.name} from GitHub...`;
       try {
-        // Always adds to the scene; use Clear first to start fresh
         await loadSingleSource(asset.url, asset.name, true);
         const item = [...sceneItems].reverse().find((x) => x.name === asset.name);
         if (item) {
@@ -3055,6 +3109,7 @@
       keys.add(k);
       if (k === 'f') frameObject(contentRoot);
       if (k === 'x') flipSelectedOrScene();
+      if (k === 'r') visualsSystem.toggle();
       if (k === 'h') {
         hud.classList.toggle('hidden');
         if (hud.classList.contains('hidden')) {
@@ -3092,7 +3147,7 @@
       lastTime = now;
       const inXR = renderer.xr.isPresenting;
 
-      updateAutoPerformance(rawDtMs);
+      updateAutoPerformance(now, rawDtMs);
 
       if (inXR) {
         const refSpace = renderer.xr.getReferenceSpace();
@@ -3137,44 +3192,67 @@
         const item = sceneItems[i];
         if (!item.object.visible) continue;
         const scale = getEffectiveTimeScale(item);
+        const activeEntry = item.clips[item.activeClipIdx];
 
         if (item.clips.length > 0 && scale !== 0) {
           item.animClock = (item.animClock || 0) + dt * scale;
-          const dur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
+          const dur = activeEntry?.clip?.duration || 0;
           if (dur > 0) {
             while (item.animClock < 0) item.animClock += dur;
             while (item.animClock >= dur) item.animClock -= dur;
           }
         }
 
-        if (item.mixer) {
-          item.mixer.timeScale = scale;
-          item.mixer.update(dt);
-        } else if (item.type === 'VSPLAT' && item.clips[item.activeClipIdx]?.kind === 'retarget') {
-          if (scale !== 0) ikManager.sampleRetargetedClip(item.clips[item.activeClipIdx].clip, item.animClock);
-        } else if (item.type === 'VSPLAT' && typeof item.object.update === 'function') {
-          if (item.clips.length > 0) {
-            if (scale < 0) {
-              const dur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
-              if (typeof item.object.time === 'number' && dur > 0) {
-                let t = item.object.time + dt * scale;
-                while (t < 0) t += dur;
-                item.object.time = t;
-                item.object.update(0);
-              } else {
-                item.object.update(dt * scale);
-              }
-            } else {
-              item.object.update(scale > 0 ? dt * scale : 0);
-              // Safety net: wrap the clock so the clip keeps playing instead of holding the last pose
-              const clipDur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
-              if (scale > 0 && clipDur > 0 && typeof item.object.time === 'number' && item.object.time >= clipDur) {
-                try { item.object.time %= clipDur; } catch {}
+        if (item.type === 'VSPLAT') {
+          if (activeEntry?.kind === 'retargeted' && item.mixer) {
+            item.mixer.timeScale = scale;
+            item.mixer.update(dt);
+            if (item.ik) {
+              for (const b of item.ik.rig.bones) b.matrixWorldNeedsUpdate = true;
+              if (item.ik.rig.proxyBindings.length) {
+                const pose = item.ik.lastEnginePose || item.ik.rig.ch?.pose || item.ik.rig.ch?._pose;
+                for (const binding of item.ik.rig.proxyBindings) {
+                  const q = binding.proxyBone.quaternion;
+                  if (binding.pcNode?.setLocalRotation) {
+                    try { binding.pcNode.setLocalRotation(q.x, q.y, q.z, q.w); } catch {}
+                  }
+                  if (pose?.rotations?.[binding.index]?.set) {
+                    pose.rotations[binding.index].set(q.x, q.y, q.z, q.w);
+                  }
+                }
+                try { item.ik.rig.arm?.update?.(); } catch {}
+                if (pose) try { item.ik.origChSkin?.(pose); } catch {}
               }
             }
-          } else {
-            try { item.object.update(0); } catch {}
+            if (typeof item.object.update === 'function') {
+              try { item.object.update(0); } catch {}
+            }
+          } else if (typeof item.object.update === 'function') {
+            if (item.clips.length > 0) {
+              if (scale < 0) {
+                const dur = activeEntry?.clip?.duration || 0;
+                if (typeof item.object.time === 'number' && dur > 0) {
+                  let t = item.object.time + dt * scale;
+                  while (t < 0) t += dur;
+                  item.object.time = t;
+                  item.object.update(0);
+                } else {
+                  item.object.update(dt * scale);
+                }
+              } else {
+                item.object.update(scale > 0 ? dt * scale : 0);
+                const clipDur = activeEntry?.clip?.duration || 0;
+                if (scale > 0 && clipDur > 0 && typeof item.object.time === 'number' && item.object.time >= clipDur) {
+                  try { item.object.time %= clipDur; } catch {}
+                }
+              }
+            } else {
+              try { item.object.update(0); } catch {}
+            }
           }
+        } else if (item.mixer) {
+          item.mixer.timeScale = scale;
+          item.mixer.update(dt);
         }
 
         syncItemAudioPlayback(item, false);
@@ -3194,15 +3272,16 @@
         }
       }
 
-      // 2) Step Rigid-Body Objects (gravity/floor) + IK, LookAt & Lip-Sync (runs after animation!)
+      // 2) Step Rigid-Body Objects, IK/Balance/LipSync, & Realism Visuals
       handsSystem.stepObjectPhysics(dt);
       ikManager.update(dt);
+      visualsSystem.update(dt, now * 0.001);
 
       if (selectedItem && lipMeterWrap.style.display === 'block') {
         lipMeterFill.style.width = `${Math.round(THREE.MathUtils.clamp(selectedSpeechEnergy * 100, 0, 100))}%`;
       }
 
-      renderer.render(scene, camera);
+      visualsSystem.render();
 
       if (!inXR) {
         fpsFrames++;

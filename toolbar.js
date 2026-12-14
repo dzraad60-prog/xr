@@ -2,8 +2,8 @@ import * as THREE from 'three';
 
 /**
  * Floating Fixed Mid-Air WebXR Toolbar + Spatial Interactions (VR/AR)
- * - Fixed world-space HUD summoned right in front of your headset at arm's reach (0.56m)
- * - Built-in 3D Drag Handle Bar (grab with Controller Ray OR Bare-Hand Pinch to move HUD)
+ * - Starts HIDDEN in VR until you tap the circle on your left palm (or press Y/B/Menu)
+ * - Tap left-palm circle again to hide it; grab bottom bar to move it anywhere
  * - Full Single-Controller fallback (works cleanly with only 1 controller connected)
  * - Edit Mode: OFF = locked (zero moving/resizing/rotating); ON = Pointed Anchor + Move/Resize/Rotate
  * - Right Controller Joystick: Walks Forward/Back & Turns
@@ -51,7 +51,6 @@ export function createVRToolbar(ctx) {
   const lastViewerPos = new THREE.Vector3();
   const lastViewerQuat = new THREE.Quaternion();
   let hasViewerPose = false;
-  let pendingInitialSummon = false;
   let latestXrFrame = null;
 
   const _vpMat = new THREE.Matrix4();
@@ -211,7 +210,6 @@ export function createVRToolbar(ctx) {
   let hoveredHandleBar = false;
   let lastPokePressTime = 0;
 
-  // Panel drag state (controller ray OR bare-hand pinch)
   let panelDragMode = 'none'; // 'none' | 'ctrl' | 'pinch'
   let panelDragSlot = -1;
   let panelDragPinchSide = null;
@@ -252,13 +250,13 @@ export function createVRToolbar(ctx) {
     { id: 'addAnim',    x: 746, y: 310, w: 254, h: 54, label: '+ Add Anim', color: '#2563eb' },
 
     // Row 5: Hide / Exit
-    { id: 'hide',       x: 24,  y: 414, w: 476, h: 60, label: 'Hide HUD (Y / B / Palm)', color: '#1e293b' },
+    { id: 'hide',       x: 24,  y: 414, w: 476, h: 60, label: 'Hide HUD (Palm Circle / Y / B)', color: '#1e293b' },
     { id: 'exit',       x: 524, y: 414, w: 476, h: 60, label: 'Exit VR',                  color: '#7f1d1d' }
   ];
 
   const _toPanel = new THREE.Vector3();
 
-  function summonInFrontOfUser(toggleIfAlreadyNear = false, fromPalm = false) {
+  function summonInFrontOfUser(toggleIfVisible = false, onlyHideIfNear = false) {
     refreshViewerPose(latestXrFrame);
     const camPos = lastViewerPos;
     const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(lastViewerQuat);
@@ -266,30 +264,34 @@ export function createVRToolbar(ctx) {
     if (camFwd.lengthSq() < 1e-5) camFwd.set(0, 0, -1);
     camFwd.normalize();
 
-    if (toolbarVisible && panelGroup.visible) {
+    if (toggleIfVisible && toolbarVisible && panelGroup.visible) {
+      if (!onlyHideIfNear) {
+        // Strict toggle (left-palm circle tap): tap again = gone!
+        toolbarVisible = false;
+        panelGroup.visible = false;
+        panelDragMode = 'none';
+        return;
+      }
       _toPanel.subVectors(panelGroup.position, camPos);
       const d = _toPanel.length();
       const inFront = d > 0.05 ? (_toPanel.clone().divideScalar(d).dot(camFwd) > 0.50) : true;
-
-      if (toggleIfAlreadyNear && d < 0.90 && inFront) {
+      if (d < 0.90 && inFront) {
         toolbarVisible = false;
         panelGroup.visible = false;
-        return;
-      }
-      if (fromPalm && d < 0.78 && inFront) {
+        panelDragMode = 'none';
         return;
       }
     }
 
     toolbarVisible = true;
     panelGroup.visible = true;
-    // Comfortable arm's-reach distance (0.56m) right in front of wherever you are standing
     panelGroup.position.copy(camPos).addScaledVector(camFwd, 0.56);
     panelGroup.position.y = camPos.y - 0.10;
     panelGroup.up.set(0, 1, 0);
     panelGroup.lookAt(camPos.x, camPos.y - 0.04, camPos.z);
     smoothPanelPos.copy(panelGroup.position);
     dirty = true;
+    redrawPanel();
   }
 
   function roundRect(x, y, w, h, r) {
@@ -321,7 +323,6 @@ export function createVRToolbar(ctx) {
     g.strokeStyle = editOn ? 'rgba(245, 158, 11, 0.75)' : (ikOn ? 'rgba(56, 189, 248, 0.75)' : 'rgba(96, 165, 250, 0.55)');
     g.stroke();
 
-    // Header
     g.fillStyle = '#93c5fd';
     g.font = '700 21px system-ui, sans-serif';
     g.fillText('VR FIXED TOOLBAR  (GRAB BOTTOM BAR TO MOVE)', 26, 38);
@@ -333,7 +334,6 @@ export function createVRToolbar(ctx) {
     g.fillText(`Item: ${sel ? sel.object.scale.x.toFixed(2) + 'x' : '--'} | Scene: ${sceneScale.toFixed(2)}x | #${items.length}`, CW - 26, 38);
     g.textAlign = 'left';
 
-    // Selected Readout (x: 186, w: 230)
     roundRect(186, 58, 230, 52, 12);
     g.fillStyle = 'rgba(255,255,255,0.06)';
     g.fill();
@@ -342,13 +342,11 @@ export function createVRToolbar(ctx) {
     const selLabel = sel ? sel.name : 'No Selection';
     g.fillText(selLabel.slice(0, 18), 198, 91);
 
-    // Time Label
     g.fillStyle = '#cbd5e1';
     g.font = '700 19px system-ui, sans-serif';
     const speedTxt = speed === 0 ? 'FROZEN (0.00x)' : `${speed.toFixed(2)}x`;
     g.fillText(`ANIM SPEED (${scope === 'all' ? 'WHOLE SCENE' : 'SELECTED'}):  ${speedTxt}`, 26, 204);
 
-    // Clip Readout (x: 222, w: 380)
     roundRect(222, 310, 380, 54, 12);
     g.fillStyle = 'rgba(255,255,255,0.06)';
     g.fill();
@@ -359,14 +357,13 @@ export function createVRToolbar(ctx) {
     g.font = '600 18px system-ui, sans-serif';
     g.fillText(clipName.slice(0, 30), 234, 344);
 
-    // Hint bar
     g.fillStyle = '#94a3b8';
     g.font = '500 16px system-ui, sans-serif';
     const modeHint = editOn
       ? 'EDIT ON: Point Anchor + 1-Trig Move | 2-Trig Resize+Rot | 1-Ctrl Grip+Stick Rot/Scale'
       : ikOn
         ? 'IK ON: Grab Hands, Elbows, Knees, Feet, Head or Hips (Pull past reach to step!)'
-        : 'Right Stick = Walk & Turn | Touch Characters/Objects | Open Left Palm = Summon HUD';
+        : 'Right Stick = Walk & Turn | Touch Characters/Objects | Tap Left-Palm Circle = Toggle HUD';
     g.fillText(modeHint, 26, 394);
 
     for (const b of buttons) {
@@ -486,6 +483,7 @@ export function createVRToolbar(ctx) {
       case 'hide':
         toolbarVisible = false;
         panelGroup.visible = false;
+        panelDragMode = 'none';
         break;
       case 'exit': exitVR(); break;
     }
@@ -681,7 +679,6 @@ export function createVRToolbar(ctx) {
       return;
     }
 
-    // Poke water pools if any splatEdits exist
     if (!getEditMode()) {
       getRawWorldRay(ctrlIdx, raycaster.ray);
       for (const it of getItems()) {
@@ -725,11 +722,7 @@ export function createVRToolbar(ctx) {
     if (!session) return;
 
     latestXrFrame = xrFrame || latestXrFrame;
-    const gotPose = refreshViewerPose(latestXrFrame);
-    if (pendingInitialSummon && gotPose) {
-      pendingInitialSummon = false;
-      summonInFrontOfUser(false, false);
-    }
+    refreshViewerPose(latestXrFrame);
 
     updateSmoothedRay(0, dt);
     updateSmoothedRay(1, dt);
@@ -760,7 +753,7 @@ export function createVRToolbar(ctx) {
         const grip = gp.buttons?.[1]?.pressed || (gp.buttons?.[1]?.value > 0.65);
         const toggleBtn = !!(gp.buttons?.[4]?.pressed || gp.buttons?.[5]?.pressed || gp.buttons?.[3]?.pressed);
         if (toggleBtn && !prevToggleBtn[slot]) {
-          summonInFrontOfUser(true, false);
+          summonInFrontOfUser(true, true);
         }
         prevToggleBtn[slot] = toggleBtn;
 
@@ -807,7 +800,6 @@ export function createVRToolbar(ctx) {
       }
     }
 
-    // Continuous water ripple while dragging trigger over water pool
     if (!getEditMode() && panelDragMode === 'none') {
       for (let i = 0; i < 2; i++) {
         if (ctrlConnected[i] && triggers[i] && !panelHitCtrl[i]) {
@@ -819,7 +811,6 @@ export function createVRToolbar(ctx) {
       }
     }
 
-    // Start dragging toolbar via Controller Ray (Trigger or Grip on Handle Bar)
     if (panelDragMode === 'none' && toolbarVisible && panelGroup.visible) {
       for (let i = 0; i < 2; i++) {
         if (!ctrlConnected[i]) continue;
@@ -835,7 +826,6 @@ export function createVRToolbar(ctx) {
       }
     }
 
-    // Start dragging toolbar via Bare-Hand Pinch on Handle Bar
     if (panelDragMode === 'none' && toolbarVisible && panelGroup.visible) {
       const checkPinchHandle = (side, active, pinch, pos, tip) => {
         if (!active || !pinch) return false;
@@ -854,7 +844,6 @@ export function createVRToolbar(ctx) {
       }
     }
 
-    // Update active toolbar drag
     if (panelDragMode === 'ctrl') {
       const i = panelDragSlot;
       if (!ctrlConnected[i] || (!triggers[i] && !grips[i]) || !panelGroup.visible) {
@@ -894,7 +883,6 @@ export function createVRToolbar(ctx) {
       dragHandleMat.color.setHex(0x38bdf8);
     }
 
-    // Bare hand direct index-finger poke on the fixed mid-air HUD
     if (panelDragMode === 'none' && !nextHover && toolbarVisible && panelGroup.visible) {
       const pokeBtn = testFingerPokeOnPanel(pinchInfo.rightIndexTip) || testFingerPokeOnPanel(pinchInfo.leftIndexTip);
       if (pokeBtn) {
@@ -918,7 +906,6 @@ export function createVRToolbar(ctx) {
 
     // ------------------------------------------------------------------
     // 2) EDIT MODE ONLY: Pointed Anchor + 1-Trigger Move + 2-Trigger Resize/Rotate
-    //    (When Edit Mode is OFF: ZERO moving, resizing, or rotating!)
     // ------------------------------------------------------------------
     if (editOn && sel && panelDragMode === 'none') {
       const pos0 = ctrlConnected[0] ? smoothHandPos[0] : (pinchInfo.leftPos || smoothHandPos[0]);
@@ -1221,7 +1208,8 @@ export function createVRToolbar(ctx) {
       handInit[0] = handInit[1] = false;
       hasViewerPose = false;
       latestXrFrame = null;
-      pendingInitialSummon = true;
+      toolbarVisible = false;
+      panelGroup.visible = false;
       panelDragMode = 'none';
       dirty = true;
       redrawPanel();
@@ -1229,7 +1217,6 @@ export function createVRToolbar(ctx) {
     onSessionEnd: () => {
       toolbarVisible = false;
       panelGroup.visible = false;
-      pendingInitialSummon = false;
       latestXrFrame = null;
       panelDragMode = 'none';
       selectionRing.visible = false;

@@ -9,7 +9,7 @@
   <style>
     :root {
       --bg: #040507;
-      --panel: rgba(12, 15, 22, 0.90);
+      --panel: rgba(12, 15, 22, 0.92);
       --panel-soft: rgba(255, 255, 255, 0.05);
       --border: rgba(255, 255, 255, 0.12);
       --text: #eef2f7;
@@ -328,6 +328,76 @@
       line-height: 1.3;
     }
 
+    /* Repo Assets Modal */
+    #repoModal {
+      position: fixed;
+      inset: 0;
+      background: rgba(4, 6, 10, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 40;
+      padding: 16px;
+    }
+    #repoModal.open { display: flex; }
+    .repo-card {
+      width: 560px;
+      max-width: 96vw;
+      max-height: 82vh;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+      background: rgba(12, 16, 24, 0.98);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+    }
+    .repo-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .repo-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+      max-height: 52vh;
+      padding-right: 4px;
+    }
+    .repo-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.04);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .repo-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .repo-title {
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .repo-path {
+      font-size: 10px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     #dropzone {
       position: fixed;
       inset: 0;
@@ -399,20 +469,6 @@
       padding: 4px 9px;
       pointer-events: auto;
     }
-    /* GitHub Assets modal */
-    .gh-modal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(2, 3, 6, 0.6); }
-    .gh-modal.open { display: flex; }
-    .gh-card { width: min(540px, 100%); max-height: 80vh; display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--text); }
-    .gh-head { display: flex; align-items: center; justify-content: space-between; }
-    .gh-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
-    .gh-repo-row { display: flex; gap: 8px; }
-    .gh-repo-row input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255, 255, 255, 0.05); color: var(--text); }
-    .gh-status { color: var(--muted); font-size: 13px; }
-    .gh-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }
-    .gh-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); }
-    .gh-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .gh-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
-
     #toast {
       position: fixed;
       bottom: 46px;
@@ -423,7 +479,7 @@
       padding: 8px 14px;
       border-radius: 8px;
       font-size: 12px;
-      z-index: 30;
+      z-index: 50;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s;
@@ -436,8 +492,6 @@
     #toast.error { border-color: var(--err); color: #fecaca; }
   </style>
 
-  <!-- The Viggle engine below is unpinned, so it follows the latest release. If splat characters or
-       Viggle clips break after an update, pin it, e.g. https://esm.sh/@viggle/splat-engine-three@VERSION?external=three -->
   <script type="importmap">
   {
     "imports": {
@@ -462,10 +516,10 @@
     <div class="bar">
       <button id="openBtn" class="primary">Open</button>
       <button id="addBtn" title="Add another splat, GLB, or VSPLAT into the scene">+ Add</button>
+      <button id="repoBtn" title="Browse & spawn scenes, characters, anims & audio from GitHub repo">Repo Assets</button>
       <button id="appendBtn" title="When ON, dropped files are added to the current scene">Append: OFF</button>
       <input id="urlInput" type="text" placeholder="Paste scene URL..." />
       <button id="loadUrlBtn">Load</button>
-      <button id="ghAssetsBtn" title="Browse a GitHub repository and spawn its scenes & characters">GitHub Assets</button>
     </div>
 
     <div class="bar">
@@ -585,6 +639,29 @@
     </div>
   </div>
 
+  <!-- GitHub Repository Assets Browser Modal -->
+  <div id="repoModal">
+    <div class="repo-card">
+      <div class="panel-head">
+        <span>GitHub Repository Assets</span>
+        <button id="closeRepoBtn" class="icon-btn">Close</button>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input id="repoSlugInput" type="text" placeholder="owner/repo (auto-detected on github.io)" style="flex:1;" />
+        <button id="scanRepoBtn" class="primary">Scan</button>
+      </div>
+      <div class="repo-tabs" id="repoTabs">
+        <button data-tab="all" class="active">All</button>
+        <button data-tab="scene">Scenes</button>
+        <button data-tab="character">Characters</button>
+        <button data-tab="anim">Anims</button>
+        <button data-tab="audio">Audio</button>
+      </div>
+      <div id="repoStatus" style="font-size:11px;color:var(--muted);">Click Scan to list repo assets.</div>
+      <div id="repoList" class="repo-list"></div>
+    </div>
+  </div>
+
   <div id="dropzone" class="empty">
     <div class="card">
       <h2>Drop 3D Scene Here</h2>
@@ -592,28 +669,16 @@
         <span>.spz</span><span>.ply</span><span>.glb</span><span>.vsplat</span><span>.fbx</span><span>.splat</span><span>.mp3</span>
       </div>
       <p>Classify Objects/Characters/Scenes, realistic hand & character physics, full IK, & full-length MP3 lip-sync.</p>
-      <button id="dropOpenBtn" class="primary">Choose File(s)</button>
+      <div style="display:flex;gap:8px;justify-content:center;">
+        <button id="dropOpenBtn" class="primary">Choose File(s)</button>
+        <button id="dropRepoBtn">Repo Assets</button>
+      </div>
     </div>
   </div>
 
   <div id="footer">
-    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Fixed HUD (Y / Left Palm Up), Right Stick Walk &nbsp;|&nbsp; H: UI</div>
+    <div class="pill">Orbit: Drag / Scroll &nbsp;|&nbsp; Fly: WASD+QE &nbsp;|&nbsp; VR: Tap Left-Palm Circle for HUD, Right Stick Walk &nbsp;|&nbsp; H: UI</div>
     <div class="pill" id="loadTime">Ready</div>
-  </div>
-
-  <div id="ghModal" class="gh-modal" role="dialog" aria-modal="true" aria-labelledby="ghTitle">
-    <div class="gh-card">
-      <div class="gh-head">
-        <h3 id="ghTitle">GitHub Assets</h3>
-        <button id="ghCloseBtn" class="icon-btn" aria-label="Close">✕</button>
-      </div>
-      <div class="gh-repo-row">
-        <input id="ghRepoInput" type="text" placeholder="owner/repo or GitHub URL" spellcheck="false" autocomplete="off" />
-        <button id="ghFetchBtn" class="primary">Fetch</button>
-      </div>
-      <div id="ghStatus" class="gh-status">Put scenes in scenes/ and characters in characters/.</div>
-      <div id="ghList" class="gh-list"></div>
-    </div>
   </div>
 
   <div id="toast"></div>
@@ -674,6 +739,8 @@
 
     const openBtn = document.getElementById('openBtn');
     const addBtn = document.getElementById('addBtn');
+    const repoBtn = document.getElementById('repoBtn');
+    const dropRepoBtn = document.getElementById('dropRepoBtn');
     const addPanelBtn = document.getElementById('addPanelBtn');
     const dropOpenBtn = document.getElementById('dropOpenBtn');
     const appendBtn = document.getElementById('appendBtn');
@@ -697,6 +764,14 @@
     const loadTimeEl = document.getElementById('loadTime');
     const toastEl = document.getElementById('toast');
 
+    const repoModal = document.getElementById('repoModal');
+    const closeRepoBtn = document.getElementById('closeRepoBtn');
+    const repoSlugInput = document.getElementById('repoSlugInput');
+    const scanRepoBtn = document.getElementById('scanRepoBtn');
+    const repoTabs = document.getElementById('repoTabs');
+    const repoStatus = document.getElementById('repoStatus');
+    const repoList = document.getElementById('repoList');
+
     const posX = document.getElementById('posX');
     const posY = document.getElementById('posY');
     const posZ = document.getElementById('posZ');
@@ -714,7 +789,6 @@
       toastTimer = setTimeout(() => { toastEl.className = ''; }, isError ? 5000 : 2800);
     }
 
-    // Keep #scenePanel dynamically positioned BELOW #hud so VR/AR buttons are NEVER covered!
     function syncScenePanelTop() {
       const rect = hud.getBoundingClientRect();
       const topPx = Math.max(54, Math.ceil(rect.bottom) + 8);
@@ -1077,12 +1151,13 @@
       }
     }
 
-    function optimizeSceneObject(root) {
+    function optimizeSceneObject(root, isDynamicCharacter = false) {
       root.traverse((node) => {
-        if (node.isMesh) {
+        if (node.isMesh || node.isPoints) {
           node.castShadow = false;
           node.receiveShadow = false;
-          node.frustumCulled = true;
+          // Skinned / VSPLAT characters must NOT be frustum-culled by rest-pose bounds when animating!
+          node.frustumCulled = isDynamicCharacter ? false : !node.isSkinnedMesh;
           if (node.geometry && !node.geometry.boundingSphere) {
             node.geometry.computeBoundingSphere();
           }
@@ -1209,7 +1284,6 @@
       obj.rotation.x = Math.abs(obj.rotation.x) < 0.01 ? Math.PI : 0;
       obj.updateMatrixWorld(true);
 
-      // Re-ground bottom of the flipped item back onto y = 0 so it never sinks underground!
       const b = computeRawBounds(obj, targetItem.type === 'VSPLAT');
       if (!b.isEmpty()) {
         obj.position.y -= b.min.y;
@@ -1405,7 +1479,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Web Audio Buffer Player (Plays full MP3 smoothly without looping first 3-5s!)
+    // Streaming HTMLAudioElement + Web Audio Analyser (Full-Length Playback!)
     // ------------------------------------------------------------------
     let audioCtx = null;
 
@@ -1428,177 +1502,112 @@
     }
 
     async function createAudioEntry(fileOrUrl, labelName) {
-      const ctx = ensureAudioContext();
+      const isFile = fileOrUrl instanceof File;
+      const url = isFile ? URL.createObjectURL(fileOrUrl) : fileOrUrl;
+      const el = new Audio();
+      el.src = url;
+      if (!isFile) el.crossOrigin = 'anonymous';
+      el.loop = true;
+      el.preload = 'auto';
+
       const entry = {
         name: labelName,
-        buffer: null,
+        audioEl: el,
+        url,
+        isObjectUrl: isFile,
         duration: 0,
-        sourceNode: null,
+        mediaSource: null,
         analyser: null,
         freqData: null,
         timeData: null,
-        isPlaying: false,
-        finished: false,
         userPaused: false,
         muted: false,
         playRate: 1.0,
-        startCtxTime: 0,
-        offsetAtStart: 0,
-        pausedOffset: 0,
         env: 0,
         lowFormant: 0,
-        highFormant: 0
+        highFormant: 0,
+        get isPlaying() {
+          return !!(this.audioEl && !this.audioEl.paused && !this.audioEl.ended);
+        }
       };
 
+      el.addEventListener('loadedmetadata', () => {
+        if (Number.isFinite(el.duration)) entry.duration = el.duration;
+        if (selectedItem && getActiveAudioForItem(selectedItem) === entry) renderInspector();
+      });
+
+      await new Promise((resolve) => {
+        if (el.readyState >= 1) {
+          if (Number.isFinite(el.duration)) entry.duration = el.duration;
+          resolve();
+          return;
+        }
+        const done = () => {
+          if (Number.isFinite(el.duration)) entry.duration = el.duration;
+          resolve();
+        };
+        el.addEventListener('loadedmetadata', done, { once: true });
+        el.addEventListener('error', done, { once: true });
+        setTimeout(done, 1500);
+      });
+
+      const ctx = ensureAudioContext();
       if (ctx) {
         try {
-          const arrayBuf = fileOrUrl instanceof File
-            ? await fileOrUrl.arrayBuffer()
-            : await (await fetch(fileOrUrl)).arrayBuffer();
-          const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
-          entry.buffer = audioBuf;
-          entry.duration = Math.max(0.01, audioBuf.duration);
+          const mediaSource = ctx.createMediaElementSource(el);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 512;
           analyser.smoothingTimeConstant = 0.45;
+          mediaSource.connect(analyser);
           analyser.connect(ctx.destination);
+          entry.mediaSource = mediaSource;
           entry.analyser = analyser;
           entry.freqData = new Uint8Array(analyser.frequencyBinCount);
           entry.timeData = new Uint8Array(analyser.fftSize);
-          return entry;
         } catch (err) {
-          console.warn('decodeAudioData fallback to HTMLAudio:', err);
+          console.warn('MediaElementSource fallback (audio plays without analyser):', err);
         }
       }
 
-      const url = fileOrUrl instanceof File ? URL.createObjectURL(fileOrUrl) : fileOrUrl;
-      const el = new Audio();
-      el.src = url;
-      el.crossOrigin = 'anonymous';
-      el.loop = false;
-      el.onended = () => {
-        entry.isPlaying = false;
-        entry.finished = true;
-        entry.pausedOffset = 0;
-      };
-      entry.audioEl = el;
-      entry.url = url;
-      entry.isObjectUrl = fileOrUrl instanceof File;
       return entry;
     }
 
-    function stopBufferSource(entry) {
-      if (entry?.sourceNode) {
-        try {
-          entry.sourceNode.onended = null;
-          entry.sourceNode.stop();
-          entry.sourceNode.disconnect();
-        } catch {}
-        entry.sourceNode = null;
-      }
-      entry.isPlaying = false;
-    }
-
     function getAudioPlaybackTime(entry) {
-      if (!entry) return 0;
-      if (entry.audioEl) return entry.audioEl.currentTime || 0;
-      if (!entry.buffer || !audioCtx) return entry.pausedOffset || 0;
-      if (!entry.isPlaying) return entry.pausedOffset;
-      const elapsed = Math.max(0, audioCtx.currentTime - entry.startCtxTime) * entry.playRate;
-      const t = entry.offsetAtStart + elapsed;
-      return entry.duration > 0 ? ((t % entry.duration) + entry.duration) % entry.duration : 0;
+      return entry?.audioEl?.currentTime || 0;
     }
 
-    function startAudioAtOffset(entry, offsetSec, rate = 1.0) {
-      if (!entry) return;
-      if (entry.audioEl) {
-        if (Number.isFinite(offsetSec) && entry.audioEl.duration > 0) {
-          entry.audioEl.currentTime = offsetSec % entry.audioEl.duration;
-        }
-        const elRate = THREE.MathUtils.clamp(rate, 0.25, 4.0);
-        entry.audioEl.playbackRate = elRate;
-        entry.playRate = elRate;
-        entry.finished = false;
-        entry.audioEl.play().catch(() => {});
-        entry.isPlaying = true;
-        return;
-      }
-      if (!entry.buffer || !audioCtx) return;
-
+    function startOrResumeAudio(entry, rate = 1.0, fromZero = false) {
+      if (!entry?.audioEl) return;
       ensureAudioContext();
-      stopBufferSource(entry);
-
-      const safeRate = THREE.MathUtils.clamp(rate, 0.1, 4.0);
-      const safeOffset = entry.duration > 0
-        ? ((offsetSec % entry.duration) + entry.duration) % entry.duration
-        : 0;
-
-      const src = audioCtx.createBufferSource();
-      src.buffer = entry.buffer;
-      src.loop = false;
-      src.playbackRate.value = safeRate;
-      src.connect(entry.analyser);
-      src.onended = () => {
-        if (entry.sourceNode !== src) return; // stopped or replaced on purpose
-        entry.sourceNode = null;
-        entry.isPlaying = false;
-        entry.finished = true;
-        entry.pausedOffset = 0;
-      };
-      src.start(0, safeOffset);
-
-      entry.finished = false;
-      entry.sourceNode = src;
-      entry.startCtxTime = audioCtx.currentTime;
-      entry.offsetAtStart = safeOffset;
-      entry.pausedOffset = safeOffset;
-      entry.playRate = safeRate;
-      entry.isPlaying = true;
-    }
-
-    function setAudioRateSmoothly(entry, newRate) {
-      const safeRate = THREE.MathUtils.clamp(newRate, 0.1, 4.0);
-      if (entry.audioEl) {
-        entry.audioEl.playbackRate = safeRate;
-        entry.playRate = safeRate;
-        return;
+      const el = entry.audioEl;
+      const safeRate = THREE.MathUtils.clamp(rate, 0.25, 4.0);
+      if (fromZero) {
+        try { el.currentTime = 0; } catch {}
       }
-      if (!entry.sourceNode || !audioCtx) return;
-      const curOffset = getAudioPlaybackTime(entry);
-      entry.offsetAtStart = curOffset;
-      entry.startCtxTime = audioCtx.currentTime;
+      if (Math.abs(el.playbackRate - safeRate) > 0.01) {
+        el.playbackRate = safeRate;
+      }
       entry.playRate = safeRate;
-      entry.sourceNode.playbackRate.setValueAtTime(safeRate, audioCtx.currentTime);
+      if (el.paused) {
+        el.play().catch(() => {});
+      }
     }
 
     function pauseAudioEntry(entry) {
-      if (!entry) return;
-      if (entry.audioEl) {
-        entry.pausedOffset = entry.audioEl.currentTime || 0;
-        entry.audioEl.pause();
-        entry.isPlaying = false;
-        return;
-      }
-      if (entry.isPlaying) {
-        entry.pausedOffset = getAudioPlaybackTime(entry);
-        stopBufferSource(entry);
-      }
+      if (!entry?.audioEl) return;
+      if (!entry.audioEl.paused) entry.audioEl.pause();
     }
 
     function disposeAudioEntry(entry) {
       if (!entry) return;
-      stopBufferSource(entry);
-      if (entry.analyser) {
-        try { entry.analyser.disconnect(); } catch {}
-      }
-      if (entry.audioEl) {
-        try {
-          entry.audioEl.pause();
-          entry.audioEl.src = '';
-        } catch {}
-        if (entry.isObjectUrl && entry.url) {
-          try { URL.revokeObjectURL(entry.url); } catch {}
-        }
+      try {
+        entry.audioEl?.pause();
+        if (entry.audioEl) entry.audioEl.src = '';
+      } catch {}
+      try { entry.mediaSource?.disconnect(); } catch {}
+      try { entry.analyser?.disconnect(); } catch {}
+      if (entry.isObjectUrl && entry.url) {
+        try { URL.revokeObjectURL(entry.url); } catch {}
       }
     }
 
@@ -1614,7 +1623,7 @@
       for (const c of item.clips) {
         if (c.audio && c.audio !== exceptAudio) {
           pauseAudioEntry(c.audio);
-          c.audio.pausedOffset = 0;
+          try { if (c.audio.audioEl) c.audio.audioEl.currentTime = 0; } catch {}
         }
       }
       if (item.standaloneAudio && item.standaloneAudio !== exceptAudio) {
@@ -1633,14 +1642,7 @@
         return;
       }
 
-      if (restartFromZero) {
-        activeAudio.pausedOffset = 0;
-        startAudioAtOffset(activeAudio, 0, scale);
-      } else if (!activeAudio.isPlaying && !activeAudio.finished) {
-        startAudioAtOffset(activeAudio, activeAudio.pausedOffset || 0, scale);
-      } else if (Math.abs(activeAudio.playRate - scale) > 0.01) {
-        setAudioRateSmoothly(activeAudio, scale);
-      }
+      startOrResumeAudio(activeAudio, scale, restartFromZero);
     }
 
     function sampleSpeechFromAudio(audioEntry, dt) {
@@ -1689,34 +1691,33 @@
       };
     }
 
-    async function bindAudioFileToSelected(file) {
+    async function bindAudioSourceToSelected(fileOrUrl, labelName) {
       if (!selectedItem) {
         showToast('Select a character or object first.', true);
         return;
       }
       ensureAudioContext();
-      loadTimeEl.textContent = `Decoding ${file.name}...`;
-      const entry = await createAudioEntry(file, file.name);
+      const name = labelName || (fileOrUrl instanceof File ? fileOrUrl.name : String(fileOrUrl).split('/').pop());
+      loadTimeEl.textContent = `Loading audio ${name}...`;
+      const entry = await createAudioEntry(fileOrUrl, name);
       const activeClip = selectedItem.clips[selectedItem.activeClipIdx];
 
       if (activeClip) {
         if (activeClip.audio) disposeAudioEntry(activeClip.audio);
         activeClip.audio = entry;
         activeClip.audio.userPaused = false;
-        entry.pausedOffset = 0;
         if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
-          startAudioAtOffset(entry, 0, getEffectiveTimeScale(selectedItem));
+          startOrResumeAudio(entry, getEffectiveTimeScale(selectedItem), true);
         }
-        showToast(`Bound "${file.name}" (${entry.duration.toFixed(1)}s) to "${activeClip.name}"`);
+        showToast(`Bound "${name}" (${entry.duration.toFixed(1)}s) to "${activeClip.name}"`);
       } else {
         if (selectedItem.standaloneAudio) disposeAudioEntry(selectedItem.standaloneAudio);
         selectedItem.standaloneAudio = entry;
         selectedItem.standaloneAudio.userPaused = false;
-        entry.pausedOffset = 0;
         if (selectedItem.playing && getEffectiveTimeScale(selectedItem) > 0) {
-          startAudioAtOffset(entry, 0, getEffectiveTimeScale(selectedItem));
+          startOrResumeAudio(entry, getEffectiveTimeScale(selectedItem), true);
         }
-        showToast(`Playing "${file.name}" (${entry.duration.toFixed(1)}s) on ${selectedItem.name}`);
+        showToast(`Playing "${name}" (${entry.duration.toFixed(1)}s) on ${selectedItem.name}`);
       }
 
       loadTimeEl.textContent = `Audio ready (${entry.duration.toFixed(1)}s)`;
@@ -1728,7 +1729,7 @@
     animAudioInput.onchange = (e) => {
       const f = e.target.files?.[0];
       animAudioInput.value = '';
-      if (f) bindAudioFileToSelected(f);
+      if (f) bindAudioSourceToSelected(f, f.name);
     };
 
     playAudioBtn.onclick = () => toggleSelectedAudio();
@@ -1742,10 +1743,6 @@
         pauseAudioEntry(a);
       } else {
         a.userPaused = false;
-        if (a.finished) {
-          a.finished = false;
-          a.pausedOffset = 0;
-        }
         syncItemAudioPlayback(selectedItem, false);
       }
       renderInspector();
@@ -1820,7 +1817,7 @@
       getContentRoot: () => contentRoot,
       getSelected: () => selectedItem,
       onToast: showToast,
-      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(false, true)
+      onSummonToolbar: () => vrToolbar?.summonInFrontOfUser?.(true, false)
     });
 
     vrArmsBtn.onclick = () => vrArmsInput.click();
@@ -1857,15 +1854,6 @@
       syncModeButtonsUI();
     };
 
-    // Tell the user right away when a character has no usable limb joints for IK
-    function reportIkRig(item) {
-      const ik = item?.ik;
-      if (!ik) return;
-      if (!Object.keys(ik.handles).length) {
-        showToast(`IK: no arm/leg joints found on ${item.name} (${ik.rig.bones.length} joints). See the [VSPLAT Bridge] console log.`, true);
-      }
-    }
-
     function setItemClassification(item, cls) {
       if (!item || !['object', 'character', 'scene'].includes(cls)) return;
       const prev = item.classification;
@@ -1875,7 +1863,6 @@
 
       if (cls === 'character') {
         ikManager.attachCharacter(item);
-        reportIkRig(item);
       } else {
         ikManager.detachCharacter(item);
       }
@@ -2114,9 +2101,13 @@
       if (item.timeScale === 0) item.timeScale = 1.0;
 
       if (item.type === 'VSPLAT') {
-        // Ask the engine to loop; a non-looping clip freezes on its last frame (static pose)
-        try { item.object.play(entry.clip, { loop: true }); } catch { item.object.play(entry.clip); }
-        if (typeof item.object.time === 'number') item.object.time = 0;
+        try {
+          item.object.play(entry.clip);
+          if (typeof item.object.time === 'number') item.object.time = 0;
+        } catch (err) {
+          console.error('VSPLAT play failed:', err);
+          showToast(`VSPLAT clip error: ${err.message}`, true);
+        }
       } else if (item.type === 'GLB') {
         if (!item.mixer) item.mixer = new THREE.AnimationMixer(item.object);
         item.mixer.stopAllAction();
@@ -2127,7 +2118,6 @@
 
       if (entry.audio) {
         entry.audio.userPaused = false;
-        entry.audio.pausedOffset = 0;
       }
       syncItemAudioPlayback(item, true);
 
@@ -2321,7 +2311,7 @@
     }
 
     // ------------------------------------------------------------------
-    // Mixamo Bone Retargeting + Viggle Animation Loading
+    // Mixamo Bone Retargeting + Viggle Animation Loading (File or URL!)
     // ------------------------------------------------------------------
     const BONE_ALIASES = {
       pelvis: 'hips', hip: 'hips', root: 'hips',
@@ -2429,14 +2419,16 @@
       return new THREE.AnimationClip(sourceClip.name || 'MixamoAnim', sourceClip.duration, tracks);
     }
 
-    async function applyMixamoAnimation(file, targetItem) {
+    async function applyMixamoAnimation(fileOrUrl, targetItem, labelName = '') {
       if (!targetItem || targetItem.type !== 'GLB') {
         showToast('Select a GLB character first to apply Mixamo animation.', true);
         return;
       }
-      loadTimeEl.textContent = `Retargeting ${file.name}...`;
-      const ext = file.name.split('.').pop().toLowerCase();
-      const url = URL.createObjectURL(file);
+      const isFile = fileOrUrl instanceof File;
+      const name = labelName || (isFile ? fileOrUrl.name : String(fileOrUrl).split('/').pop());
+      loadTimeEl.textContent = `Retargeting ${name}...`;
+      const ext = name.split('.').pop().toLowerCase();
+      const url = isFile ? URL.createObjectURL(fileOrUrl) : fileOrUrl;
       try {
         let sourceRoot, sourceAnims;
         if (ext === 'fbx') {
@@ -2452,36 +2444,44 @@
 
         for (const srcClip of sourceAnims) {
           const clip = retargetMixamoClipToGLB(targetItem.object, sourceRoot, srcClip);
-          const label = sourceAnims.length > 1 ? `${file.name}: ${srcClip.name}` : file.name;
+          const label = sourceAnims.length > 1 ? `${name}: ${srcClip.name}` : name;
           targetItem.clips.push({ name: label, clip, audio: null });
         }
         playItemClip(targetItem, targetItem.clips.length - 1);
-        loadTimeEl.textContent = `Applied ${file.name}`;
-        showToast(`Applied Mixamo anim "${file.name}" to ${targetItem.name}`);
+        loadTimeEl.textContent = `Applied ${name}`;
+        showToast(`Applied Mixamo anim "${name}" to ${targetItem.name}`);
       } finally {
-        URL.revokeObjectURL(url);
+        if (isFile) URL.revokeObjectURL(url);
       }
     }
 
-    async function applyViggleAnimation(file, targetItem) {
+    async function applyViggleAnimation(fileOrUrl, targetItem, labelName = '') {
       if (!targetItem || targetItem.type !== 'VSPLAT') {
         showToast('Select a VSPLAT character first.', true);
         return;
       }
-      loadTimeEl.textContent = `Loading Viggle clip ${file.name}...`;
-      const bytes = await file.arrayBuffer();
+      const isFile = fileOrUrl instanceof File;
+      const name = labelName || (isFile ? fileOrUrl.name : String(fileOrUrl).split('/').pop());
+      loadTimeEl.textContent = `Loading Viggle clip ${name}...`;
+      const bytes = isFile
+        ? await fileOrUrl.arrayBuffer()
+        : await (await fetch(fileOrUrl)).arrayBuffer();
       const clip = await new SplatClipLoader().parseAsync(bytes);
-      targetItem.clips.push({ name: file.name, clip, audio: null });
+      console.log('[VSPLAT Clip]', name, clip);
+      if (!clip || (clip.duration !== undefined && clip.duration <= 0)) {
+        throw new Error('Clip has no animation data (use Viggle MetaHuman GLB).');
+      }
+      targetItem.clips.push({ name, clip, audio: null });
       playItemClip(targetItem, targetItem.clips.length - 1);
-      loadTimeEl.textContent = `Playing ${file.name}`;
-      showToast(`Playing Viggle anim "${file.name}" on ${targetItem.name}`);
+      loadTimeEl.textContent = `Playing ${name}`;
+      showToast(`Playing Viggle anim "${name}" on ${targetItem.name}`);
     }
 
     viggleAnimInput.onchange = async (e) => {
       const f = e.target.files?.[0];
       viggleAnimInput.value = '';
       if (!f) return;
-      try { await applyViggleAnimation(f, selectedItem); }
+      try { await applyViggleAnimation(f, selectedItem, f.name); }
       catch (err) { console.error(err); showToast(`Viggle clip failed: ${err.message}`, true); loadTimeEl.textContent = 'Error'; }
     };
 
@@ -2489,9 +2489,238 @@
       const f = e.target.files?.[0];
       mixamoAnimInput.value = '';
       if (!f) return;
-      try { await applyMixamoAnimation(f, selectedItem); }
+      try { await applyMixamoAnimation(f, selectedItem, f.name); }
       catch (err) { console.error(err); showToast(`Mixamo FBX failed: ${err.message}`, true); loadTimeEl.textContent = 'Error'; }
     };
+
+    // ------------------------------------------------------------------
+    // GitHub Repository Assets Browser & Spawner
+    // ------------------------------------------------------------------
+    const REPO_EXT_RE = /\.(spz|ply|splat|ksplat|sog|rad|vsplat|glb|gltf|fbx|mp3|wav|ogg|m4a)$/i;
+    let repoAssets = [];
+    let activeRepoTab = 'all';
+
+    function inferRepoSlug() {
+      const saved = localStorage.getItem('wxrmr_repo_slug') || localStorage.getItem('github_repo') || '';
+      if (saved.includes('/')) return saved.trim();
+      if (location.hostname.endsWith('.github.io')) {
+        const owner = location.hostname.split('.')[0];
+        const segs = location.pathname.split('/').filter(Boolean);
+        const repo = segs[0] && !segs[0].includes('.') ? segs[0] : `${owner}.github.io`;
+        return `${owner}/${repo}`;
+      }
+      return '';
+    }
+
+    function classifyAssetExt(path) {
+      const low = path.toLowerCase();
+      const ext = low.split('.').pop();
+      if (['spz', 'splat', 'ksplat', 'sog', 'rad', 'ply'].includes(ext)) return 'scene';
+      if (ext === 'vsplat') return 'character';
+      if (['mp3', 'wav', 'ogg', 'm4a'].includes(ext)) return 'audio';
+      if (ext === 'fbx') return 'anim';
+      if (ext === 'glb' || ext === 'gltf') {
+        if (/anim|motion|dance|walk|run|idle|mixamo|clip/i.test(low)) return 'anim';
+        if (/arm|hand/i.test(low)) return 'character';
+        return 'character';
+      }
+      return 'scene';
+    }
+
+    async function scanRepoAssets() {
+      const slug = repoSlugInput.value.trim();
+      if (slug.includes('/')) localStorage.setItem('wxrmr_repo_slug', slug);
+
+      repoStatus.textContent = 'Scanning repository & local assets...';
+      repoList.innerHTML = '';
+      const foundMap = new Map();
+      const addAsset = (path, url) => {
+        const cleanPath = String(path || '').replace(/^\/+/, '');
+        if (!REPO_EXT_RE.test(cleanPath)) return;
+        const key = cleanPath.toLowerCase();
+        if (foundMap.has(key)) return;
+        const name = cleanPath.split('/').pop();
+        foundMap.set(key, {
+          name,
+          path: cleanPath,
+          url,
+          kind: classifyAssetExt(cleanPath),
+          ext: name.split('.').pop().toLowerCase()
+        });
+      };
+
+      // 1) Local manifests / directory listings
+      for (const mUrl of ['./assets/manifest.json', './animations/manifest.json', './manifest.json']) {
+        try {
+          const r = await fetch(mUrl, { cache: 'default' });
+          if (!r.ok) continue;
+          const data = await r.json();
+          const list = Array.isArray(data) ? data : (Array.isArray(data?.files) ? data.files : []);
+          const baseDir = mUrl.slice(0, mUrl.lastIndexOf('/') + 1);
+          for (const f of list) {
+            const p = String(f || '').replace(/^\.\//, '');
+            const fullPath = p.includes('/') ? p : (baseDir.replace('./', '') + p);
+            addAsset(fullPath, './' + fullPath);
+          }
+        } catch {}
+      }
+
+      for (const dir of ['./assets/', './animations/', './scenes/', './characters/', './audio/', './']) {
+        try {
+          const r = await fetch(dir, { cache: 'default' });
+          if (!r.ok) continue;
+          const html = await r.text();
+          const re = /href=["']([^"']+)["']/gi;
+          let m;
+          while ((m = re.exec(html)) !== null) {
+            const raw = decodeURIComponent(m[1]).replace(/^\.\//, '');
+            if (!REPO_EXT_RE.test(raw)) continue;
+            const clean = raw.startsWith('http') ? raw : (dir.replace('./', '') + raw.split('/').pop());
+            addAsset(clean, raw.startsWith('http') ? raw : './' + clean);
+          }
+        } catch {}
+      }
+
+      // 2) GitHub API recursive tree
+      if (slug.includes('/')) {
+        for (const ref of ['main', 'master', 'HEAD']) {
+          try {
+            const res = await fetch(`https://api.github.com/repos/${slug}/git/trees/${ref}?recursive=1`, {
+              headers: { Accept: 'application/vnd.github+json' },
+              cache: 'default'
+            });
+            if (!res.ok) continue;
+            const json = await res.json();
+            if (Array.isArray(json?.tree)) {
+              const useLocal = location.hostname.endsWith('.github.io');
+              for (const item of json.tree) {
+                if (item.type !== 'blob' || !REPO_EXT_RE.test(item.path)) continue;
+                const enc = item.path.split('/').map((s) => encodeURIComponent(s)).join('/');
+                const url = useLocal ? `./${enc}` : `https://raw.githubusercontent.com/${slug}/${ref}/${enc}`;
+                addAsset(item.path, url);
+              }
+              break;
+            }
+          } catch {}
+        }
+      }
+
+      repoAssets = Array.from(foundMap.values()).sort((a, b) => a.path.localeCompare(b.path));
+      repoStatus.textContent = repoAssets.length
+        ? `Found ${repoAssets.length} assets${slug ? ' in ' + slug : ''}.`
+        : (slug ? `No 3D/audio assets found in "${slug}".` : 'Enter "owner/repo" above and click Scan.');
+      renderRepoAssetsList();
+    }
+
+    function renderRepoAssetsList() {
+      repoList.innerHTML = '';
+      const filtered = activeRepoTab === 'all'
+        ? repoAssets
+        : repoAssets.filter((a) => a.kind === activeRepoTab);
+
+      if (!filtered.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:12px;color:var(--muted);padding:12px;text-align:center;';
+        empty.textContent = 'No matching assets in this category.';
+        repoList.appendChild(empty);
+        return;
+      }
+
+      for (const asset of filtered) {
+        const row = document.createElement('div');
+        row.className = 'repo-item';
+
+        const meta = document.createElement('div');
+        meta.className = 'repo-meta';
+        const title = document.createElement('div');
+        title.className = 'repo-title';
+        title.textContent = asset.name;
+        const pathEl = document.createElement('div');
+        pathEl.className = 'repo-path';
+        pathEl.textContent = `${asset.kind.toUpperCase()} • ${asset.path}`;
+        meta.append(title, pathEl);
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:5px;flex-shrink:0;';
+
+        if (asset.kind === 'audio') {
+          const b = document.createElement('button');
+          b.className = 'primary';
+          b.textContent = 'Bind MP3';
+          b.onclick = async () => {
+            try {
+              await bindAudioSourceToSelected(asset.url, asset.name);
+              repoModal.classList.remove('open');
+            } catch (err) { showToast(err.message, true); }
+          };
+          actions.appendChild(b);
+        } else if (asset.kind === 'anim' || asset.ext === 'fbx') {
+          const b = document.createElement('button');
+          b.className = 'primary';
+          b.textContent = 'Apply Anim';
+          b.onclick = async () => {
+            try {
+              if (!selectedItem) throw new Error('Select a VSPLAT or GLB character first.');
+              if (selectedItem.type === 'VSPLAT' && (asset.ext === 'glb' || asset.ext === 'gltf')) {
+                await applyViggleAnimation(asset.url, selectedItem, asset.name);
+              } else {
+                await applyMixamoAnimation(asset.url, selectedItem, asset.name);
+              }
+              repoModal.classList.remove('open');
+            } catch (err) { showToast(err.message, true); }
+          };
+          actions.appendChild(b);
+        }
+
+        if (asset.kind !== 'audio' && asset.ext !== 'fbx') {
+          const spawnBtn = document.createElement('button');
+          spawnBtn.className = 'primary';
+          spawnBtn.textContent = '+ Spawn';
+          spawnBtn.onclick = async () => {
+            repoModal.classList.remove('open');
+            loadTimeEl.textContent = `Spawning ${asset.name}...`;
+            try {
+              await loadSingleSource(asset.url, asset.name, sceneItems.length > 0);
+            } catch (err) { showToast(`Spawn failed: ${err.message}`, true); }
+          };
+
+          const openReplaceBtn = document.createElement('button');
+          openReplaceBtn.textContent = 'Open';
+          openReplaceBtn.onclick = async () => {
+            repoModal.classList.remove('open');
+            clearScene();
+            loadTimeEl.textContent = `Loading ${asset.name}...`;
+            try {
+              await loadSingleSource(asset.url, asset.name, false);
+            } catch (err) { showToast(`Open failed: ${err.message}`, true); }
+          };
+          actions.append(spawnBtn, openReplaceBtn);
+        }
+
+        row.append(meta, actions);
+        repoList.appendChild(row);
+      }
+    }
+
+    function openRepoModal() {
+      if (!repoSlugInput.value) repoSlugInput.value = inferRepoSlug();
+      repoModal.classList.add('open');
+      if (!repoAssets.length) scanRepoAssets();
+    }
+    repoBtn.onclick = openRepoModal;
+    dropRepoBtn.onclick = openRepoModal;
+    closeRepoBtn.onclick = () => repoModal.classList.remove('open');
+    repoModal.addEventListener('click', (e) => {
+      if (e.target === repoModal) repoModal.classList.remove('open');
+    });
+    scanRepoBtn.onclick = scanRepoAssets;
+    repoTabs.querySelectorAll('button').forEach((btn) => {
+      btn.onclick = () => {
+        activeRepoTab = btn.dataset.tab;
+        repoTabs.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        renderRepoAssetsList();
+      };
+    });
 
     // ------------------------------------------------------------------
     // Source Loading + splatedit.js + Smart Classification Default
@@ -2541,20 +2770,20 @@
     async function loadSingleSource(source, filename, isAdding) {
       const ext = filename.split('.').pop().toLowerCase();
 
-      if ((ext === 'mp3' || ext === 'wav' || ext === 'ogg' || ext === 'm4a') && source instanceof File) {
+      if (ext === 'mp3' || ext === 'wav' || ext === 'ogg' || ext === 'm4a') {
         const targetChar = (selectedItem?.classification === 'character' ? selectedItem : null) ||
           [...sceneItems].reverse().find((x) => x.classification === 'character') || selectedItem;
-        if (!targetChar) throw new Error('Load a character first, then drop the MP3 audio.');
+        if (!targetChar) throw new Error('Load a character first, then load the MP3 audio.');
         selectItem(targetChar);
-        await bindAudioFileToSelected(source);
+        await bindAudioSourceToSelected(source, filename);
         return;
       }
 
-      if (ext === 'fbx' && source instanceof File) {
+      if (ext === 'fbx') {
         const targetGLB = (selectedItem?.type === 'GLB' ? selectedItem : null) ||
           [...sceneItems].reverse().find((x) => x.type === 'GLB');
-        if (!targetGLB) throw new Error('Load a GLB character first, then drop the Mixamo FBX animation.');
-        await applyMixamoAnimation(source, targetGLB);
+        if (!targetGLB) throw new Error('Load a GLB character first, then load the Mixamo FBX animation.');
+        await applyMixamoAnimation(source, targetGLB, filename);
         return;
       }
 
@@ -2641,7 +2870,7 @@
       }
 
       if (rawObj) {
-        optimizeSceneObject(rawObj);
+        optimizeSceneObject(rawObj, classification === 'character' || itemType === 'VSPLAT');
         const finalObj = (itemType === 'VSPLAT') ? rawObj : normalizeAndPivot(rawObj);
 
         contentRoot.add(finalObj);
@@ -2672,7 +2901,6 @@
 
         if (classification === 'character') {
           ikManager.attachCharacter(item);
-          reportIkRig(item);
           const charCount = sceneItems.filter((x) => x.classification === 'character').length - 1;
           const spot = findSpawnSpotNearCenter(charCount);
           finalObj.position.copy(spot);
@@ -2831,151 +3059,6 @@
       appendBtn.classList.toggle('active', appendMode);
     };
 
-    // ------------------------------------------------------------------
-    // GitHub Assets: browse a repository and spawn scenes / characters
-    // Repo layout (folders optional; loose files in the root are also listed):
-    //   scenes/      .spz .ply .splat .ksplat .sog .rad .glb .gltf
-    //   characters/  .vsplat .glb .gltf
-    // Uses the public GitHub contents API (60 requests/hour when unauthenticated).
-    // Set GH_DEFAULT_REPO to avoid typing the repo each time.
-    // ------------------------------------------------------------------
-    const GH_DEFAULT_REPO = '';   // e.g. 'your-name/your-assets'
-    const GH_DEFAULT_BRANCH = 'main';
-    const GH_ASSET_EXT = new Set(['spz', 'ply', 'splat', 'ksplat', 'sog', 'rad', 'glb', 'gltf', 'vsplat']);
-
-    const ghModal = document.getElementById('ghModal');
-    const ghAssetsBtn = document.getElementById('ghAssetsBtn');
-    const ghCloseBtn = document.getElementById('ghCloseBtn');
-    const ghRepoInput = document.getElementById('ghRepoInput');
-    const ghFetchBtn = document.getElementById('ghFetchBtn');
-    const ghStatusEl = document.getElementById('ghStatus');
-    const ghListEl = document.getElementById('ghList');
-
-    function parseGitHubRepo(raw) {
-      const s = (raw || '').trim().replace(/\.git$/i, '');
-      let m = s.match(/github\.com\/([^/\s]+)\/([^/\s#?]+)(?:\/tree\/([^/\s?#]+))?/i);
-      if (m) return { owner: m[1], repo: m[2], branch: m[3] || GH_DEFAULT_BRANCH };
-      m = s.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
-      if (m) return { owner: m[1], repo: m[2], branch: GH_DEFAULT_BRANCH };
-      return null;
-    }
-
-    async function ghListDir(owner, repo, branch, dir) {
-      const encDir = dir ? '/' + dir.split('/').map(encodeURIComponent).join('/') : '';
-      const url = `https://api.github.com/repos/${owner}/${repo}/contents${encDir}?ref=${encodeURIComponent(branch)}`;
-      const res = await fetch(url, { headers: { Accept: 'application/vnd.github+json' } });
-      if (res.status === 404) throw new Error(`Not found: ${owner}/${repo} on "${branch}". Check the name and branch, and that the repo is public.`);
-      if (res.status === 403) throw new Error('GitHub rate limit reached. Wait a few minutes and try again.');
-      if (!res.ok) throw new Error(`GitHub returned ${res.status}.`);
-      const data = await res.json();
-      return Array.isArray(data) ? data : [];
-    }
-
-    async function fetchGitHubAssets(owner, repo, branch) {
-      const root = await ghListDir(owner, repo, branch, '');
-      const assets = [];
-      const addFile = (f, kindOverride) => {
-        if (f.type !== 'file' || !f.download_url) return;
-        const ext = f.name.split('.').pop().toLowerCase();
-        if (!GH_ASSET_EXT.has(ext)) return;
-        const kind = kindOverride || (ext === 'vsplat' ? 'character' : 'scene');
-        assets.push({ name: f.name, url: f.download_url, kind });
-      };
-      root.forEach((f) => addFile(f));
-      for (const dir of root.filter((f) => f.type === 'dir')) {
-        const lower = dir.name.toLowerCase();
-        if (lower !== 'scenes' && lower !== 'characters') continue;
-        const kind = lower === 'characters' ? 'character' : 'scene';
-        const children = await ghListDir(owner, repo, branch, dir.path);
-        children.forEach((f) => addFile(f, kind));
-      }
-      return assets;
-    }
-
-    async function spawnGitHubAsset(asset) {
-      closeGhModal();
-      loadTimeEl.textContent = `Fetching ${asset.name} from GitHub...`;
-      try {
-        // Always adds to the scene; use Clear first to start fresh
-        await loadSingleSource(asset.url, asset.name, true);
-        const item = [...sceneItems].reverse().find((x) => x.name === asset.name);
-        if (item) {
-          if (asset.kind === 'character' && item.classification !== 'character') {
-            setItemClassification(item, 'character');
-          }
-          selectItem(item);
-        }
-        showToast(`Spawned ${asset.name}`);
-      } catch (err) {
-        console.error(err);
-        showToast(`Failed ${asset.name}: ${err.message}`, true);
-        loadTimeEl.textContent = 'Error';
-      }
-    }
-
-    function renderGhList(assets) {
-      ghListEl.innerHTML = '';
-      for (const asset of assets) {
-        const row = document.createElement('div');
-        row.className = 'gh-row';
-
-        const name = document.createElement('span');
-        name.className = 'gh-row-name';
-        name.textContent = asset.name;
-        name.title = asset.name;
-
-        const tag = document.createElement('span');
-        tag.className = 'gh-tag';
-        tag.textContent = asset.kind;
-
-        const spawn = document.createElement('button');
-        spawn.className = 'primary';
-        spawn.textContent = 'Spawn';
-        spawn.onclick = () => spawnGitHubAsset(asset);
-
-        row.append(name, tag, spawn);
-        ghListEl.appendChild(row);
-      }
-    }
-
-    async function refreshGitHubAssets() {
-      const parsed = parseGitHubRepo(ghRepoInput.value || GH_DEFAULT_REPO);
-      ghListEl.innerHTML = '';
-      if (!parsed) {
-        ghStatusEl.textContent = 'Enter owner/repo or a GitHub repository URL.';
-        return;
-      }
-      ghStatusEl.textContent = `Loading ${parsed.owner}/${parsed.repo}...`;
-      ghFetchBtn.disabled = true;
-      try {
-        const assets = await fetchGitHubAssets(parsed.owner, parsed.repo, parsed.branch);
-        ghStatusEl.textContent = assets.length
-          ? `${assets.length} asset${assets.length === 1 ? '' : 's'} in ${parsed.owner}/${parsed.repo} (${parsed.branch})`
-          : `No scenes or characters found in ${parsed.owner}/${parsed.repo}.`;
-        renderGhList(assets);
-      } catch (err) {
-        ghStatusEl.textContent = err.message;
-      } finally {
-        ghFetchBtn.disabled = false;
-      }
-    }
-
-    function openGhModal() {
-      ghModal.classList.add('open');
-      if (!ghRepoInput.value && GH_DEFAULT_REPO) ghRepoInput.value = GH_DEFAULT_REPO;
-      ghRepoInput.focus();
-    }
-    function closeGhModal() { ghModal.classList.remove('open'); }
-
-    ghAssetsBtn.onclick = openGhModal;
-    ghCloseBtn.onclick = closeGhModal;
-    ghFetchBtn.onclick = refreshGitHubAssets;
-    ghModal.addEventListener('click', (e) => { if (e.target === ghModal) closeGhModal(); });
-    ghRepoInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') refreshGitHubAssets();
-      if (e.key === 'Escape') closeGhModal();
-    });
-
     loadUrlBtn.onclick = () => handleUrl(urlInput.value);
     urlInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') handleUrl(urlInput.value);
@@ -3024,7 +3107,10 @@
       if (k === 'g') setGizmoMode('translate');
       if (k === 't') setGizmoMode('rotate');
       if (k === 'y') setGizmoMode('scale');
-      if (k === 'escape') setGizmoMode('off');
+      if (k === 'escape') {
+        setGizmoMode('off');
+        repoModal.classList.remove('open');
+      }
     });
     window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 
@@ -3112,20 +3198,19 @@
             if (scale < 0) {
               const dur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
               if (typeof item.object.time === 'number' && dur > 0) {
-                let t = item.object.time + dt * scale;
-                while (t < 0) t += dur;
-                item.object.time = t;
-                item.object.update(0);
+                try {
+                  let t = item.object.time + dt * scale;
+                  while (t < 0) t += dur;
+                  item.object.time = t;
+                  item.object.update(0);
+                } catch {
+                  item.object.update(dt * scale);
+                }
               } else {
                 item.object.update(dt * scale);
               }
             } else {
               item.object.update(scale > 0 ? dt * scale : 0);
-              // Safety net: wrap the clock so the clip keeps playing instead of holding the last pose
-              const clipDur = item.clips[item.activeClipIdx]?.clip?.duration || 0;
-              if (scale > 0 && clipDur > 0 && typeof item.object.time === 'number' && item.object.time >= clipDur) {
-                try { item.object.time %= clipDur; } catch {}
-              }
             }
           } else {
             try { item.object.update(0); } catch {}
@@ -3149,7 +3234,7 @@
         }
       }
 
-      // 2) Step Rigid-Body Objects (gravity/floor) + IK, LookAt & Lip-Sync (runs after animation!)
+      // 2) Step Rigid-Body Objects + IK, LookAt & Lip-Sync (runs after animation!)
       handsSystem.stepObjectPhysics(dt);
       ikManager.update(dt);
 

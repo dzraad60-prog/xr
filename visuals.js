@@ -1,52 +1,3 @@
-// visuals.js: the "Realism" layer for the viewer.
-//
-// createVisuals(ctx) returns a controller:
-//   setEnabled(on) / isEnabled()  turn Realism on or off. Off restores the renderer, lights, fog and
-//                                 object colors to the state they were in before Realism was turned on.
-//   render(dt)                    call once per frame in place of renderer.render(scene, camera).
-//   setSize()                     call after the canvas size or pixel ratio changes.
-//   refresh()                     optional. Forces a rescan of items and the environment.
-//   getStatus()                   what mode is running and what environment was detected (for debugging).
-//   dispose()
-//
-// ctx = {
-//   renderer, scene, camera, controls, contentRoot, dirLight,
-//   getItems: () => items array, getItemWorldBox: (item, outBox) => Box3,
-//   maxEffectPixelRatio?: number   // default 1. Desktop effect buffers never exceed this pixel ratio.
-// }
-//
-// ENVIRONMENT MATCHING (desktop and headset)
-//   The layer reads the environment once, and again when it changes, from the first source it can use:
-//     1. scene.background as a 360 image, HDR, cube map or 360 video texture
-//     2. a three.js Sky ("solar") mesh: sun position gives sun color, sky color and key-light direction
-//     3. a big textured sphere used as a 360 viewer
-//     4. scene.background as a plain color
-//     5. the colors of environment-sized splats or GLB meshes (anything wider than 2.5 m)
-//     6. the scene's own ambient/hemisphere lights
-//   From that it drives: a hemisphere light (sky/ground color), the key light's color and direction,
-//   a reflection map for PBR meshes, scene fog color, haze color, and a tint on small objects.
-//   Objects narrower than 2.5 m count as "objects": they get the tint, soft contact shadows and
-//   reflections. Splat objects are tinted through SplatMesh.recolor when that property exists.
-//
-// DESKTOP  (post-processing chain, effect buffers capped at maxEffectPixelRatio)
-//   bloom, god rays, depth blur, light edges, haze, AgX filmic tone mapping, grain, vignette,
-//   chromatic aberration, lens distortion, micro-contrast, shadows, reflections, fog.
-//
-// HEADSET  (WebXR cannot run a post-processing chain, so these are drawn without one)
-//   * "lens" overlay on the camera, identical in both eyes: grain, vignette, haze veil tinted by the
-//     environment, and a sun glow with light shafts when the environment has a real sun
-//   * everything in the environment-matching list above
-//   * shadow maps for mesh content, refreshed every third frame, and soft contact shadows for objects
-//   Not possible in the headset: bloom from scene content, depth blur and light edges. Those need to
-//   read the finished image.
-//
-// PERFORMANCE
-//   Desktop: steps the effect resolution down if frames stay slow; never drops below 55 % scale.
-//   Headset: if frames stay slow it turns shadow maps off first, then the lens overlay.
-//   Splat meshes are never put into the shadow pass (that doubled their draw cost).
-//   If the GPU context is lost, Realism pauses and rebuilds. If the composer fails, it falls back to
-//   the lens overlay instead of turning everything off.
-
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -55,28 +6,25 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-// ---------------------------------------------------------------------------------------------
-// Tunables
-// ---------------------------------------------------------------------------------------------
 const TONE_MAPPING = THREE.AgXToneMapping ?? THREE.ACESFilmicToneMapping;
 const DEFAULT_MAX_EFFECT_PR = 1;
 
-const ENV_LIGHT = 0.6;          // strength of the environment hemisphere light
-const OBJECT_TINT = 0.7;        // how far small objects move toward the environment's color (0 to 1)
-const FOG_DENSITY = 0.03;       // FogExp2 density for mesh content (splats do not read scene fog)
+const ENV_LIGHT = 0.65;
+const OBJECT_TINT = 0.65;
+const FOG_DENSITY = 0.03;
 const MAX_SPLAT_SAMPLES = 20000;
 const MAX_MESH_SAMPLES = 400;
 
 const SHADOW_MAP_SIZE = 1024;
 const BLOB_TEX_SIZE = 128;
-const BLOB_MAX_SPAN = 2.5;      // wider than this = environment, not an object
+const BLOB_MAX_SPAN = 2.5;
 
 const FRAME_TARGET_MS = 1000 / 60;
-const OVERLOAD_MS = 28;         // desktop: smoothed frame time above this counts as overloaded
+const OVERLOAD_MS = 28;
 const OVERLOAD_SECONDS = 2.5;
-const XR_OVERLOAD_MS = 16;      // headset: above this counts as overloaded
+const XR_OVERLOAD_MS = 26;
 const XR_OVERLOAD_SECONDS = 2;
-const SETTLE_SECONDS = 1.5;     // ignore frame times right after a change (shader compiles)
+const SETTLE_SECONDS = 1.5;
 
 const TIERS = [
   { scale: 1.0,  godRays: true  },
@@ -93,11 +41,6 @@ const VERT = `
   }
 `;
 
-// ---------------------------------------------------------------------------------------------
-// Shaders
-// ---------------------------------------------------------------------------------------------
-
-// Desktop: radial light-shaft blur toward the sun's screen position. Samples bright pixels only.
 const GodRaysShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -138,7 +81,6 @@ const GodRaysShader = {
   `
 };
 
-// Desktop: camera look, depth blur, haze, light edges, grain. Runs after tone mapping.
 const RealismGradeShader = {
   uniforms: {
     tDiffuse: { value: null },
@@ -238,8 +180,6 @@ const RealismGradeShader = {
 
       float haze = hazeAmount * smoothstep(0.15, 1.1, dist);
       col = mix(col, hazeColor, haze);
-
-      // Gentle color match toward the environment.
       col *= mix(vec3(1.0), tint, tintAmount);
 
       col = (col - 0.5) * contrast + 0.5;
@@ -257,43 +197,105 @@ const RealismGradeShader = {
   `
 };
 
-// Headset (and desktop fallback): an inside-out sphere around the camera. It does not read the scene.
-// Everything is computed from the view direction, so both eyes get identical processing.
-// Output is premultiplied: color adds light, alpha darkens or veils what is behind it.
-const LensShader = {
+// WebXR-native clip-space overlay: renders per eye over each XR viewport.
+// Delivers crisp 35mm film grain, radial vignette, atmospheric haze, and color grading.
+const XRFilmOverlayShader = {
   uniforms: {
     time: { value: 0 },
-    vignette: { value: 0.38 },
-    grain: { value: 0.07 },
-    haze: { value: 0.05 },
+    grainAmount: { value: 0.14 },
+    grainSize: { value: 2.0 },
+    vignetteAmount: { value: 0.45 },
+    hazeAmount: { value: 0.10 },
     hazeColor: { value: new THREE.Color(0.55, 0.62, 0.72) },
-    sunView: { value: new THREE.Vector3(0, 0, -1) },
-    sunColor: { value: new THREE.Color(1.0, 0.92, 0.75) },
-    sunAmount: { value: 0 }
+    gradeColor: { value: new THREE.Color(1.0, 0.96, 0.90) },
+    gradeAmount: { value: 0.07 }
   },
   vertexShader: `
-    varying vec3 vDir;
+    varying vec2 vNdc;
     void main() {
-      vDir = position;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      vNdc = position.xy;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
     }
   `,
   fragmentShader: `
     uniform float time;
-    uniform float vignette;
-    uniform float grain;
-    uniform float haze;
-    uniform float sunAmount;
+    uniform float grainAmount;
+    uniform float grainSize;
+    uniform float vignetteAmount;
+    uniform float hazeAmount;
     uniform vec3 hazeColor;
-    uniform vec3 sunView;
-    uniform vec3 sunColor;
-    varying vec3 vDir;
+    uniform vec3 gradeColor;
+    uniform float gradeAmount;
+    varying vec2 vNdc;
 
     float hash12(vec2 p) {
       vec3 p3 = fract(vec3(p.xyx) * 0.1031);
       p3 += dot(p3, p3.yzx + 33.33);
       return fract((p3.x + p3.y) * p3.z);
     }
+
+    void main() {
+      float r = length(vNdc);
+
+      // 1. Soft environmental haze + warm/cool color grade
+      float h = hazeAmount * smoothstep(0.15, 1.25, r);
+      vec3 col = hazeColor;
+      float a = h;
+
+      float gaGrade = gradeAmount;
+      float aGradeOut = a + gaGrade * (1.0 - a);
+      if (aGradeOut > 1e-4) {
+        col = (col * a * (1.0 - gaGrade) + gradeColor * gaGrade) / aGradeOut;
+        a = aGradeOut;
+      }
+
+      // 2. Per-eye radial vignette
+      float vig = smoothstep(0.45, 1.32, r) * vignetteAmount;
+      float aVigOut = a + vig * (1.0 - a);
+      if (aVigOut > 1e-4) {
+        col = (col * a * (1.0 - vig)) / aVigOut;
+        a = aVigOut;
+      }
+
+      // 3. True 24fps film grain (both bright & dark grain specks)
+      float fr = floor(time * 24.0);
+      vec2 cell = floor(gl_FragCoord.xy / max(1.0, grainSize));
+      float n1 = hash12(cell + vec2(mod(fr * 17.31, 997.0), mod(fr * 7.13, 613.0)));
+      float n2 = hash12(cell * 1.37 + vec2(mod(fr * 11.7, 503.0), mod(fr * 19.3, 811.0)));
+      float g = (n1 + n2) * 0.5 - 0.5;
+      float ga = clamp(abs(g) * 2.0 * grainAmount, 0.0, 0.45);
+      vec3 gCol = g >= 0.0 ? vec3(0.98, 0.97, 0.95) : vec3(0.02, 0.02, 0.03);
+
+      float aOut = a + ga * (1.0 - a);
+      if (aOut < 1e-4) discard;
+      vec3 finalCol = (col * a * (1.0 - ga) + gCol * ga) / aOut;
+      gl_FragColor = vec4(finalCol, clamp(aOut, 0.0, 0.85));
+    }
+  `
+};
+
+// Pure additive world-space sun halo & volumetric streaks (never affects alpha or darkens scene).
+const XRSunGlowShader = {
+  uniforms: {
+    time: { value: 0 },
+    sunWorld: { value: new THREE.Vector3(0.4, 0.8, 0.3).normalize() },
+    sunColor: { value: new THREE.Color(1.0, 0.92, 0.75) },
+    sunAmount: { value: 0 }
+  },
+  vertexShader: `
+    varying vec3 vWorldDir;
+    void main() {
+      vWorldDir = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float time;
+    uniform float sunAmount;
+    uniform vec3 sunWorld;
+    uniform vec3 sunColor;
+    varying vec3 vWorldDir;
+
     float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
     float vnoise(float x) {
       float i = floor(x);
@@ -303,49 +305,21 @@ const LensShader = {
     }
 
     void main() {
-      vec3 d = normalize(vDir);
-      float ang = acos(clamp(-d.z, -1.0, 1.0));
-
-      // Haze veil, tinted by the environment.
-      vec3 premul = hazeColor * haze;
-      float a = haze;
-
-      // Soft vignette, based on angle from straight ahead.
-      float vig = smoothstep(0.5, 1.25, ang) * vignette;
-      premul *= (1.0 - vig);
-      a = a + vig * (1.0 - a);
-
-      // Sensor grain: about 1.5 px cells, re-rolled 24 times a second like film.
-      vec2 q = d.xy / max(-d.z, 0.25);
-      float fr = floor(time * 24.0);
-      float gn = hash12(floor(q * 500.0) + vec2(mod(fr * 7.31, 311.0), mod(fr * 3.17, 197.0))) - 0.5;
-      float ga = max(-gn, 0.0) * grain;
-      vec3 add = vec3(max(gn, 0.0) * grain);
-      premul *= (1.0 - ga);
-      a = a + ga * (1.0 - a);
-
-      // Sun glow and light shafts (only when the environment has a real sun).
-      if (sunAmount > 0.001) {
-        float sd = dot(d, sunView);
-        if (sd > 0.0) {
-          vec3 upv = abs(sunView.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-          vec3 u = normalize(cross(sunView, upv));
-          vec3 v = cross(sunView, u);
-          float an = atan(dot(d, v), dot(d, u));
-          float streak = 0.5 + 1.0 * vnoise(an * 7.0 + time * 0.04) * vnoise(an * 3.0 - time * 0.03);
-          float glow = pow(sd, 90.0) * 1.1 + pow(sd, 10.0) * 0.30 * streak + pow(sd, 3.0) * 0.06;
-          add += sunColor * glow * sunAmount;
-        }
-      }
-
-      gl_FragColor = vec4(premul + add, clamp(a, 0.0, 0.85));
+      if (sunAmount <= 0.001) discard;
+      vec3 w = normalize(vWorldDir);
+      float sd = dot(w, sunWorld);
+      if (sd <= 0.0) discard;
+      vec3 upv = abs(sunWorld.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+      vec3 u = normalize(cross(sunWorld, upv));
+      vec3 v = cross(sunWorld, u);
+      float an = atan(dot(w, v), dot(w, u));
+      float streak = 0.5 + 1.0 * vnoise(an * 7.0 + time * 0.04) * vnoise(an * 3.0 - time * 0.03);
+      float glow = pow(sd, 90.0) * 1.1 + pow(sd, 10.0) * 0.32 * streak + pow(sd, 3.0) * 0.07;
+      gl_FragColor = vec4(sunColor * glow * sunAmount, 1.0);
     }
   `
 };
 
-// ---------------------------------------------------------------------------------------------
-// Environment analysis helpers (no scene access needed)
-// ---------------------------------------------------------------------------------------------
 const s2l = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 const lumOf = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
@@ -388,7 +362,6 @@ function makeEnv() {
   };
 }
 
-// Reads a 128x64 linear-RGB grid from an equirectangular texture. Returns null if it cannot be read.
 function readEquirectLinear(tex) {
   const img = tex.image;
   if (!img) return null;
@@ -436,7 +409,7 @@ function readEquirectLinear(tex) {
     }
     return { w: W, h: H, rgb: out };
   } catch {
-    return null; // tainted canvas, video not ready, or an unsupported source
+    return null;
   }
 }
 
@@ -510,17 +483,15 @@ function analyzeCube(tex, env) {
   env.ambient.set(0, 0, 0);
   for (const c of faceColor) env.ambient.add(c);
   env.ambient.multiplyScalar(1 / 6);
-  env.sky.copy(faceColor[2]);    // +Y
-  env.ground.copy(faceColor[3]); // -Y
+  env.sky.copy(faceColor[2]);
+  env.ground.copy(faceColor[3]);
   env.lum = lumOf(env.ambient);
   env.sunConf = 0;
   return true;
 }
 
-// ---------------------------------------------------------------------------------------------
 export function createVisuals(ctx) {
   const { renderer, scene, camera, controls, contentRoot, dirLight } = ctx;
-  const getViewerWorldPos = typeof ctx.getViewerWorldPos === 'function' ? ctx.getViewerWorldPos : null;
   const maxEffectPR = ctx.maxEffectPixelRatio ?? DEFAULT_MAX_EFFECT_PR;
   const canvas = renderer.domElement;
 
@@ -532,9 +503,10 @@ export function createVisuals(ctx) {
   let godRays = null;
   let grade = null;
 
-  let lens = null;
-  let lensMat = null;
-  let addedCamera = false;
+  let xrOverlay = null;
+  let xrOverlayMat = null;
+  let sunSphere = null;
+  let sunSphereMat = null;
 
   let envRT = null;
   let envTex = null;
@@ -555,11 +527,11 @@ export function createVisuals(ctx) {
   let meshCount = 0;
   let xrFrame = 0;
 
-  // Environment state: tgt = what was detected, cur = smoothed values actually applied.
   let tgt = makeEnv();
   const cur = makeEnv();
   let curInit = false;
   let lastBg = null;
+  let lastSceneEnv = null;
   let envDirty = true;
   let envRetries = 0;
   let envTimer = 0;
@@ -568,8 +540,8 @@ export function createVisuals(ctx) {
   const smallItems = new Set();
   const tintColor = new THREE.Color(1, 1, 1);
   const tintApplied = new THREE.Color(1, 1, 1);
-  const nodeBackup = new Map();      // node with .recolor -> original recolor
-  const matColorBackup = new Map();  // MeshBasicMaterial -> original color
+  const nodeBackup = new Map();
+  const matColorBackup = new Map();
   let objectTintKind = 'none';
 
   const blobGroup = new THREE.Group();
@@ -586,7 +558,6 @@ export function createVisuals(ctx) {
   const tmpA = new THREE.Vector3();
   const tmpB = new THREE.Vector3();
   const tmpV = new THREE.Vector3();
-  const tmpM = new THREE.Matrix4();
   const tmpSize = new THREE.Vector2();
   const cA = new THREE.Color();
   const cB = new THREE.Color();
@@ -626,9 +597,6 @@ export function createVisuals(ctx) {
     return out.copy(src).multiplyScalar(1 / m);
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Environment detection
-  // -------------------------------------------------------------------------------------------
   function accAdd(acc, r, g, b, w, t) {
     acc.amb[0] += r * w; acc.amb[1] += g * w; acc.amb[2] += b * w; acc.wa += w;
     if (t > 0.6) { acc.sky[0] += r * w; acc.sky[1] += g * w; acc.sky[2] += b * w; acc.ws += w; }
@@ -651,9 +619,7 @@ export function createVisuals(ctx) {
         accAdd(acc, s2l(color.r), s2l(color.g), s2l(color.b), w, (tmpV.y - y0) / h);
         taken++;
       });
-    } catch {
-      // Unknown splat API: leave this node out of the analysis.
-    }
+    } catch {}
   }
 
   const texColorCache = new WeakMap();
@@ -694,7 +660,7 @@ export function createVisuals(ctx) {
       const obj = item.object;
       if (!obj || !safeItemBox(item, tmpBox)) continue;
       const span = Math.max(tmpBox.max.x - tmpBox.min.x, tmpBox.max.z - tmpBox.min.z);
-      if (span <= BLOB_MAX_SPAN) continue; // objects do not define the environment
+      if (span <= BLOB_MAX_SPAN) continue;
       const y0 = tmpBox.min.y;
       const h = Math.max(1e-3, tmpBox.max.y - tmpBox.min.y);
       let meshes = 0;
@@ -743,7 +709,7 @@ export function createVisuals(ctx) {
       if (m?.map?.image && (m.side === THREE.BackSide || n.scale.x < 0)) found = m.map;
     });
     if (!found) return false;
-    if (!analyzeEquirect(found, env, false)) return false; // colors only: the sphere's orientation is unknown
+    if (!analyzeEquirect(found, env, false)) return false;
     env.texture = null;
     return true;
   }
@@ -763,7 +729,6 @@ export function createVisuals(ctx) {
       }
     });
     if (!found) return false;
-    peakNormalize(amb.lengthSq ? amb : amb, amb);
     const base = Math.max(amb.r, amb.g, amb.b, sky.r, sky.g, sky.b, 1e-4);
     env.ambient.copy(amb).add(sky).add(gnd).multiplyScalar(0.5 / base);
     env.sky.copy(sky).add(amb).multiplyScalar(0.5 / base);
@@ -788,12 +753,12 @@ export function createVisuals(ctx) {
       }
       if (!ok && analyzeSkyMesh(env)) { ok = true; env.source = 'sky'; }
       if (!ok && analyzePanoMesh(env)) { ok = true; env.source = '360 sphere'; }
+      if (!ok && analyzeEnvItems(env)) { ok = true; env.source = 'scene content'; }
       if (!ok && bg && bg.isColor) {
         env.sky.copy(bg); env.ground.copy(bg); env.ambient.copy(bg);
         env.lum = lumOf(bg); env.sunConf = 0;
         ok = true; env.source = 'solid color';
       }
-      if (!ok && analyzeEnvItems(env)) { ok = true; env.source = 'scene content'; }
       if (!ok && analyzeLights(env)) { ok = true; env.source = 'scene lights'; }
       env.valid = ok;
     } catch (err) {
@@ -803,7 +768,6 @@ export function createVisuals(ctx) {
     return env;
   }
 
-  // Reflection map: the real 360 image when there is one, else a gradient built from the detected colors.
   function buildGradientEnvScene(env) {
     const s = new THREE.Scene();
     const geo = new THREE.SphereGeometry(10, 48, 24);
@@ -827,6 +791,15 @@ export function createVisuals(ctx) {
   }
 
   function rebuildEnvMap(env) {
+    if (scene.environment && (!env.valid || !env.texture)) {
+      envRT?.dispose();
+      envRT = null;
+      envTex = scene.environment;
+      for (const m of ownEnvMats) m.envMap = envTex;
+      envBuilt = { tex: scene.environment, valid: env.valid, sky: env.sky.clone(), ground: env.ground.clone() };
+      return;
+    }
+
     const pmrem = new THREE.PMREMGenerator(renderer);
     let rt = null;
     try {
@@ -853,8 +826,9 @@ export function createVisuals(ctx) {
   }
 
   function envMapStale(env) {
-    if (!envRT || !envBuilt) return true;
-    if (envBuilt.valid !== env.valid || envBuilt.tex !== env.texture) return true;
+    if (scene.environment && !env.texture && envTex !== scene.environment) return true;
+    if (!envTex || !envBuilt) return true;
+    if (envBuilt.valid !== env.valid || (env.texture && envBuilt.tex !== env.texture)) return true;
     const d = Math.abs(env.sky.r - envBuilt.sky.r) + Math.abs(env.sky.g - envBuilt.sky.g) + Math.abs(env.sky.b - envBuilt.sky.b) +
               Math.abs(env.ground.r - envBuilt.ground.r) + Math.abs(env.ground.g - envBuilt.ground.g) + Math.abs(env.ground.b - envBuilt.ground.b);
     return d > 0.08;
@@ -875,6 +849,7 @@ export function createVisuals(ctx) {
     envTimer -= dt;
     const bg = scene.background;
     if (bg !== lastBg) { lastBg = bg; envDirty = true; envRetries = 0; }
+    if (scene.environment !== lastSceneEnv) { lastSceneEnv = scene.environment; envDirty = true; }
     const live = tgt.valid && (tgt.source === 'sky' || !!bg?.isVideoTexture);
     const retry = !tgt.valid && envRetries < 8;
     if (envDirty || ((live || retry) && envTimer <= 0)) {
@@ -886,7 +861,6 @@ export function createVisuals(ctx) {
     applyEnvironment(dt);
   }
 
-  // Smooths toward the detected environment and pushes it into lights, fog, tint and shader uniforms.
   function applyEnvironment(dt) {
     const valid = tgt.valid;
     if (valid) {
@@ -905,22 +879,19 @@ export function createVisuals(ctx) {
       const peak = Math.max(cur.sky.r, cur.sky.g, cur.sky.b, cur.ground.r, cur.ground.g, cur.ground.b, 1e-3);
       hemi.color.copy(cur.sky).multiplyScalar(1 / peak);
       hemi.groundColor.copy(cur.ground).multiplyScalar(1 / peak);
-      hemi.intensity = Math.PI * ENV_LIGHT * THREE.MathUtils.clamp(0.35 + 1.4 * cur.lum, 0.35, 1);
+      hemi.intensity = Math.PI * ENV_LIGHT * THREE.MathUtils.clamp(0.45 + 1.3 * cur.lum, 0.45, 1.05);
 
-      // Key light color follows the sun (or the ambient color when there is no sun).
       peakNormalize(cur.sunConf > 0.25 ? cur.sun : cur.ambient, cA);
       cB.copy(saved.dirColor).multiply(cA);
       dirLight.color.copy(saved.dirColor).lerp(cB, 0.6);
 
-      // Key light direction follows the environment's sun when there is a confident one above the horizon.
       if (cur.sunConf > 0.4 && cur.sunDir.y > 0.05 && cur.sunDir.angleTo(lightDir) > 0.03) {
         lightDir.copy(cur.sunDir);
         fitShadowToContent();
       }
 
-      // Objects: tint toward the environment color, and dim in dark environments.
       peakNormalize(cur.ambient, cA);
-      const exposure = THREE.MathUtils.clamp(0.55 + cur.lum * 1.6, 0.6, 1);
+      const exposure = THREE.MathUtils.clamp(0.75 + cur.lum * 1.1, 0.75, 1.0);
       tintColor.copy(white).lerp(cA, OBJECT_TINT).multiplyScalar(exposure);
     } else {
       dirLight.color.copy(saved.dirColor);
@@ -928,20 +899,20 @@ export function createVisuals(ctx) {
     }
     setObjectTint(false);
 
-    // Haze/fog color: the sky color, in display space for the overlay and grade, linear for scene fog.
     cA.copy(valid ? cur.sky : white).lerp(valid ? cur.ambient : white, 0.3);
     if (ownFog) ownFog.color.copy(valid ? cA : cB.setRGB(0.55, 0.62, 0.72));
     cB.copy(valid ? cA : cB.setRGB(0.3, 0.35, 0.45)).convertLinearToSRGB().lerp(white, 0.08);
-    if (lensMat) lensMat.uniforms.hazeColor.value.copy(cB);
+    if (xrOverlayMat) {
+      xrOverlayMat.uniforms.hazeColor.value.copy(cB);
+      peakNormalize(valid ? cur.ambient : white, cA);
+      xrOverlayMat.uniforms.gradeColor.value.copy(cA).convertLinearToSRGB();
+    }
     if (grade) {
       grade.uniforms.hazeColor.value.copy(cB);
       peakNormalize(valid ? cur.ambient : white, grade.uniforms.tint.value);
     }
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Object tint
-  // -------------------------------------------------------------------------------------------
   function setObjectTint(force) {
     const diff = Math.abs(tintColor.r - tintApplied.r) + Math.abs(tintColor.g - tintApplied.g) + Math.abs(tintColor.b - tintApplied.b);
     if (!force && diff < 0.012) return;
@@ -956,7 +927,7 @@ export function createVisuals(ctx) {
         if (++visited > 400) return;
         if (n.recolor && n.recolor.isColor) {
           if (!nodeBackup.has(n)) nodeBackup.set(n, n.recolor.clone());
-          n.recolor.copy(tintApplied);
+          n.recolor.copy(nodeBackup.get(n)).multiply(tintApplied);
           if (typeof n.updateVersion === 'function') n.updateVersion();
           live.add(n);
           kind = 'splat recolor';
@@ -999,9 +970,6 @@ export function createVisuals(ctx) {
     objectTintKind = 'none';
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Shadows, materials, contact shadows
-  // -------------------------------------------------------------------------------------------
   function setShadowMaps(on) {
     if (shadowOn === on) return;
     shadowOn = on;
@@ -1039,8 +1007,6 @@ export function createVisuals(ctx) {
     renderer.shadowMap.needsUpdate = true;
   }
 
-  // Shadow flags and reflections on mesh content. Splat meshes are skipped: putting them in the shadow
-  // pass re-draws every splat with the wrong shader.
   function applyMaterialState(on) {
     if (on && !envTex) rebuildEnvMap(tgt);
     if (on) meshCount = 0;
@@ -1068,7 +1034,7 @@ export function createVisuals(ctx) {
           if (!mat.envMap || ownEnvMats.has(mat)) {
             const needsCompile = !mat.envMap;
             mat.envMap = envTex;
-            mat.envMapIntensity = 1.1;
+            mat.envMapIntensity = 1.25;
             ownEnvMats.add(mat);
             if (needsCompile) mat.needsUpdate = true;
           }
@@ -1149,8 +1115,7 @@ export function createVisuals(ctx) {
       smallItems.add(item);
       const m = getBlob(item);
       m.visible = true;
-      // Contact shadow is darker in bright environments and fainter in dark ones.
-      m.material.opacity = THREE.MathUtils.clamp(0.35 + cur.lum * 1.2, 0.35, 0.7);
+      m.material.opacity = THREE.MathUtils.clamp(0.38 + cur.lum * 1.2, 0.38, 0.72);
       m.position.set(
         (tmpBox.min.x + tmpBox.max.x) * 0.5,
         tmpBox.min.y + 0.004,
@@ -1160,84 +1125,119 @@ export function createVisuals(ctx) {
     }
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Lens overlay (headset, and desktop fallback)
-  // -------------------------------------------------------------------------------------------
-  function ensureLens() {
-    if (lens) return;
-    lensMat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.clone(LensShader.uniforms),
-      vertexShader: LensShader.vertexShader,
-      fragmentShader: LensShader.fragmentShader,
-      transparent: true,
-      depthTest: false,
-      depthWrite: false,
-      side: THREE.BackSide,
-      blending: THREE.CustomBlending,
-      blendEquation: THREE.AddEquation,
-      blendSrc: THREE.OneFactor,
-      blendDst: THREE.OneMinusSrcAlphaFactor,
-      blendSrcAlpha: THREE.OneFactor,
-      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
-      toneMapped: false
-    });
-    lens = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), lensMat);
-    lens.frustumCulled = false;
-    lens.renderOrder = 10000;
-    lens.raycast = () => {};
-    lens.visible = false;
+  function ensureXROverlay() {
+    if (!xrOverlay) {
+      xrOverlayMat = new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.clone(XRFilmOverlayShader.uniforms),
+        vertexShader: XRFilmOverlayShader.vertexShader,
+        fragmentShader: XRFilmOverlayShader.fragmentShader,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.SrcAlphaFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
+        blendEquationAlpha: THREE.AddEquation,
+        blendSrcAlpha: THREE.ZeroFactor,
+        blendDstAlpha: THREE.OneFactor,
+        toneMapped: false
+      });
+      xrOverlay = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), xrOverlayMat);
+      xrOverlay.frustumCulled = false;
+      xrOverlay.renderOrder = 10000;
+      xrOverlay.raycast = () => {};
+      xrOverlay.visible = false;
+      scene.add(xrOverlay);
+    }
 
-    // Keep the overlay in the scene graph, not as a child of the desktop camera.
-    // WebXR renders through an ArrayCamera with per-eye cameras; a lens attached
-    // only to the original camera can be positioned incorrectly or omitted.
-    scene.add(lens);
+    if (!sunSphere) {
+      sunSphereMat = new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.clone(XRSunGlowShader.uniforms),
+        vertexShader: XRSunGlowShader.vertexShader,
+        fragmentShader: XRSunGlowShader.fragmentShader,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.BackSide,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false
+      });
+      sunSphere = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), sunSphereMat);
+      sunSphere.frustumCulled = false;
+      sunSphere.renderOrder = 9999;
+      sunSphere.raycast = () => {};
+      sunSphere.visible = false;
+      scene.add(sunSphere);
+    }
   }
 
-  function updateLens() {
-    ensureLens();
-    lens.visible = true;
+  function updateXROverlay() {
+    ensureXROverlay();
     const inXR = renderer.xr.isPresenting;
-    const viewCamera = inXR ? renderer.xr.getCamera(camera) : camera;
-    viewCamera.updateMatrixWorld(true);
-    const liveViewerPos = getViewerWorldPos?.();
-    if (liveViewerPos && Number.isFinite(liveViewerPos.x) && Number.isFinite(liveViewerPos.y) && Number.isFinite(liveViewerPos.z)) {
-      lens.position.copy(liveViewerPos);
-    } else {
-      viewCamera.getWorldPosition(lens.position);
-    }
-    viewCamera.getWorldQuaternion(lens.quaternion);
-    lens.scale.setScalar(THREE.MathUtils.clamp(camera.far * 0.4, 2, 30));
-    const u = lensMat.uniforms;
+    const isPassthrough = inXR && scene.background === null;
+
+    xrOverlay.visible = true;
+    const u = xrOverlayMat.uniforms;
     u.time.value = timeSec;
-    // Use the XR viewer camera (center between both eyes) so the overlay
-    // follows the headset rather than staying at the original desktop camera.
-    tmpM.copy(viewCamera.matrixWorld).invert();
-    const useSun = tgt.valid && cur.sunConf > 0.05 && (tgt.source === '360 image' || tgt.source === '360 video' || tgt.source === 'sky');
-    if (useSun) {
-      u.sunView.value.copy(cur.sunDir).transformDirection(tmpM);
-      peakNormalize(cur.sun, u.sunColor.value);
-      u.sunAmount.value = cur.sunConf * 0.8;
-    } else {
-      u.sunAmount.value = 0;
+    u.grainAmount.value = isPassthrough ? 0.08 : 0.14;
+    u.grainSize.value = inXR ? 2.0 : 1.5;
+    u.vignetteAmount.value = isPassthrough ? 0.0 : 0.45;
+    u.hazeAmount.value = isPassthrough ? 0.0 : 0.10;
+    u.gradeAmount.value = isPassthrough ? 0.0 : 0.07;
+
+    sunSphere.visible = !isPassthrough;
+    if (sunSphere.visible) {
+      if (ctx.getViewerWorldPos) {
+        sunSphere.position.copy(ctx.getViewerWorldPos());
+      } else {
+        const viewCamera = inXR ? renderer.xr.getCamera(camera) : camera;
+        viewCamera.getWorldPosition(sunSphere.position);
+      }
+      sunSphere.scale.setScalar(THREE.MathUtils.clamp(camera.far * 0.4, 2, 30));
+
+      const su = sunSphereMat.uniforms;
+      su.time.value = timeSec;
+      const useSun = tgt.valid && (cur.sunConf > 0.05 || tgt.source === 'scene content' || tgt.source === 'scene lights');
+      if (useSun) {
+        const dir = cur.sunConf > 0.05 ? cur.sunDir : lightDir;
+        su.sunWorld.value.copy(dir).normalize();
+        if (cur.sunConf > 0.05) {
+          peakNormalize(cur.sun, su.sunColor.value);
+          su.sunAmount.value = cur.sunConf * 0.85;
+        } else {
+          su.sunColor.value.setRGB(1.0, 0.94, 0.82);
+          su.sunAmount.value = 0.45;
+        }
+      } else {
+        su.sunAmount.value = 0;
+      }
     }
   }
 
-  function hideLens() {
-    if (lens) lens.visible = false;
+  function hideXROverlay() {
+    if (xrOverlay) xrOverlay.visible = false;
+    if (sunSphere) sunSphere.visible = false;
   }
 
-  function disposeLens() {
-    if (!lens) return;
-    scene.remove(lens);
-    lens.geometry.dispose();
-    lensMat.dispose();
-    lens = null;
-    lensMat = null;
+  function disposeXROverlay() {
+    if (xrOverlay) {
+      scene.remove(xrOverlay);
+      xrOverlay.geometry.dispose();
+      xrOverlayMat.dispose();
+      xrOverlay = null;
+      xrOverlayMat = null;
+    }
+    if (sunSphere) {
+      scene.remove(sunSphere);
+      sunSphere.geometry.dispose();
+      sunSphereMat.dispose();
+      sunSphere = null;
+      sunSphereMat = null;
+    }
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Desktop composer
-  // -------------------------------------------------------------------------------------------
   function effectPixelRatio() {
     const base = Math.min(renderer.getPixelRatio(), maxEffectPR);
     return Math.max(0.5, base * TIERS[tier].scale);
@@ -1248,7 +1248,7 @@ export function createVisuals(ctx) {
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     composer = new EffectComposer(renderer, rt);
     composer.addPass(new RenderPass(scene, camera));
-    bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.6, 0.6, 0.65); // light bleed
+    bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.6, 0.6, 0.65);
     composer.addPass(bloom);
     godRays = new ShaderPass(GodRaysShader);
     composer.addPass(godRays);
@@ -1264,9 +1264,7 @@ export function createVisuals(ctx) {
       bloom?.dispose();
       godRays?.material?.dispose();
       grade?.material?.dispose();
-    } catch {
-      // The GPU context may already be gone.
-    }
+    } catch {}
     composer = null;
     bloom = null;
     godRays = null;
@@ -1330,21 +1328,18 @@ export function createVisuals(ctx) {
     frameMs += (dt * 1000 - frameMs) * 0.1;
     if (frameMs > XR_OVERLOAD_MS) {
       overloadTime += dt;
-      if (overloadTime > XR_OVERLOAD_SECONDS && xrTier < 2) {
-        xrTier++;
+      if (overloadTime > XR_OVERLOAD_SECONDS && xrTier < 1) {
+        xrTier = 1;
         overloadTime = 0;
         settle = SETTLE_SECONDS;
         frameMs = 1000 / 72;
-        console.info('[visuals] headset quality step:', xrTier === 1 ? 'shadow maps off' : 'lens overlay off');
+        console.info('[visuals] headset quality step: shadow maps off');
       }
     } else {
       overloadTime = Math.max(0, overloadTime - dt);
     }
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Items
-  // -------------------------------------------------------------------------------------------
   function pollItems(dt) {
     blobTimer -= dt;
     const list = items();
@@ -1362,9 +1357,6 @@ export function createVisuals(ctx) {
     }
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Enable / disable
-  // -------------------------------------------------------------------------------------------
   function captureRenderer() {
     if (saved) return;
     saved = {
@@ -1443,12 +1435,13 @@ export function createVisuals(ctx) {
       settle = SETTLE_SECONDS;
       curInit = false;
       lastBg = scene.background;
+      lastSceneEnv = scene.environment;
       envDirty = false;
       envRetries = 0;
       envTimer = 1;
 
       lastItems = items().slice();
-      commitEnv(analyzeEnvironment()); // before materials, so reflections start with the right map
+      commitEnv(analyzeEnvironment());
       applyMaterialState(true);
       fitShadowToContent();
       blobGroup.visible = true;
@@ -1458,8 +1451,8 @@ export function createVisuals(ctx) {
       setObjectTint(true);
     } else {
       dropComposer();
-      hideLens();
-      disposeLens();
+      hideXROverlay();
+      disposeXROverlay();
       restoreTints();
       setShadowMaps(false);
       applyMaterialState(false);
@@ -1474,9 +1467,6 @@ export function createVisuals(ctx) {
     }
   }
 
-  // -------------------------------------------------------------------------------------------
-  // Frame
-  // -------------------------------------------------------------------------------------------
   function render(dt = 0) {
     if (!enabled) {
       renderer.render(scene, camera);
@@ -1490,22 +1480,31 @@ export function createVisuals(ctx) {
       settle = SETTLE_SECONDS;
       frameMs = FRAME_TARGET_MS;
       overloadTime = 0;
+      xrTier = 0;
     }
     timeSec += dt;
     pollItems(dt);
     updateEnv(dt);
     updateShadowMode(inXR);
 
-    // Headset, or desktop with a failed composer: lens overlay on a direct render.
     if (inXR || composerFailed) {
       if (inXR) adaptXR(dt);
-      if (!inXR || xrTier < 2) updateLens(); else hideLens();
-      setMode(inXR ? 'headset (lens overlay)' : 'direct (lens overlay)');
-      renderer.render(scene, camera);
+      updateXROverlay();
+      setMode(inXR ? 'headset (grain + vignette + grade)' : 'direct (grain + vignette + grade)');
+      const prevTM = renderer.toneMapping;
+      const prevExp = renderer.toneMappingExposure;
+      renderer.toneMapping = TONE_MAPPING;
+      renderer.toneMappingExposure = 1.08;
+      try {
+        renderer.render(scene, camera);
+      } finally {
+        renderer.toneMapping = prevTM;
+        renderer.toneMappingExposure = prevExp;
+      }
       return;
     }
 
-    hideLens();
+    hideXROverlay();
     adaptDesktop(dt);
     const prevTM = renderer.toneMapping;
     const prevExp = renderer.toneMappingExposure;
@@ -1514,18 +1513,17 @@ export function createVisuals(ctx) {
       updateScreenUniforms();
       grade.uniforms.time.value = timeSec;
       setMode('desktop (post-processing)');
-      renderer.toneMapping = TONE_MAPPING; // only the final OutputPass reads this; scene materials render untouched
+      renderer.toneMapping = TONE_MAPPING;
       renderer.toneMappingExposure = 1.0;
       composer.render(dt);
     } catch (err) {
-      console.error('[visuals] post-processing failed, using the lens overlay instead:', err);
+      console.error('[visuals] post-processing failed, falling back to XR overlay:', err);
       composerFailed = true;
       dropComposer();
-      renderer.toneMapping = prevTM;
-      renderer.toneMappingExposure = prevExp;
-      updateLens();
+      renderer.toneMapping = TONE_MAPPING;
+      renderer.toneMappingExposure = 1.08;
+      updateXROverlay();
       renderer.render(scene, camera);
-      return;
     } finally {
       renderer.toneMapping = prevTM;
       renderer.toneMappingExposure = prevExp;
@@ -1547,7 +1545,7 @@ export function createVisuals(ctx) {
   function onContextRestored() {
     contextLost = false;
     if (!enabled) return;
-    envRT = null; // its GPU memory went with the context
+    envRT = null;
     envTex = null;
     envBuilt = null;
     applyMaterialState(false);
@@ -1576,7 +1574,7 @@ export function createVisuals(ctx) {
     canvas.removeEventListener('webglcontextlost', onContextLost);
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
     dropComposer();
-    disposeLens();
+    disposeXROverlay();
     for (const m of blobs.values()) {
       m.geometry.dispose();
       m.material.dispose();

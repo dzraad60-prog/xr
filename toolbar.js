@@ -100,6 +100,7 @@ export function createVRToolbar(ctx) {
   // ------------------------------------------------------------------
   const controllers = [renderer.xr.getController(0), renderer.xr.getController(1)];
   const selectState = [false, false];
+  const ctrlIsHand = [false, false];
   const prevToggleBtn = [false, false];
   const rayLines = [];
 
@@ -115,7 +116,17 @@ export function createVRToolbar(ctx) {
     xrRig.add(ctrl);
     rayLines.push(line);
 
+    ctrl.addEventListener('connected', (e) => {
+      ctrlIsHand[idx] = !!e.data?.hand;
+      line.visible = !ctrlIsHand[idx];
+    });
+    ctrl.addEventListener('disconnected', () => {
+      ctrlIsHand[idx] = false;
+      selectState[idx] = false;
+    });
+
     ctrl.addEventListener('selectstart', () => {
+      if (ctrlIsHand[idx]) return;
       selectState[idx] = true;
       onSelectPress(idx);
     });

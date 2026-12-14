@@ -4,6 +4,7 @@
 //   setEnabled(on) / isEnabled()  turn Realism on or off. Off restores the renderer, lights, fog and
 //                                 object colors to the state they were in before Realism was turned on.
 //   render(dt)                    call once per frame in place of renderer.render(scene, camera).
+//   setLook(partial) / getLook()  shared intensity controls for desktop and headset (see DEFAULT_LOOK)
 //   setSize()                     call after the canvas size or pixel ratio changes.
 //   refresh()                     optional. Forces a rescan of items and the environment.
 //   getStatus()                   what mode is running and what environment was detected (for debugging).
@@ -33,6 +34,7 @@
 //   chromatic aberration, lens distortion, micro-contrast, shadows, reflections, fog.
 //
 // HEADSET  (WebXR cannot run a post-processing chain, so these are drawn without one)
+//   * AgX tone mapping on the scene, the same curve the desktop output pass applies
 //   * "lens" overlay on the camera, identical in both eyes: grain, vignette, haze veil tinted by the
 //     environment, and a sun glow with light shafts when the environment has a real sun
 //   * everything in the environment-matching list above
@@ -42,7 +44,8 @@
 //
 // PERFORMANCE
 //   Desktop: steps the effect resolution down if frames stay slow; never drops below 55 % scale.
-//   Headset: if frames stay slow it turns shadow maps off first, then the lens overlay.
+//   Headset: the frame budget follows the session refresh rate. If frames stay slow it turns shadow maps
+//   off, then the lens overlay. After a long calm stretch it steps quality back up.
 //   Splat meshes are never put into the shadow pass (that doubled their draw cost).
 //   If the GPU context is lost, Realism pauses and rebuilds. If the composer fails, it falls back to
 //   the lens overlay instead of turning everything off.
@@ -74,7 +77,11 @@ const BLOB_MAX_SPAN = 2.5;      // wider than this = environment, not an object
 const FRAME_TARGET_MS = 1000 / 60;
 const OVERLOAD_MS = 28;         // desktop: smoothed frame time above this counts as overloaded
 const OVERLOAD_SECONDS = 2.5;
-const XR_OVERLOAD_MS = 16;      // headset: above this counts as overloaded
+const XR_OVERLOAD_MARGIN = 1.1;  // headset: above 110 % of the refresh budget counts as overloaded
+const XR_CALM_MARGIN = 1.02;     // headset: at or under 102 % of the budget counts as keeping up
+const XR_RECOVER_SECONDS = 8;    // headset: keep up this long before quality steps back up
+const XR_DEFAULT_HZ = 72;        // headset budget when the session does not report a frame rate
+const XR_MAX_TIER = 2;
 const XR_OVERLOAD_SECONDS = 2;
 const SETTLE_SECONDS = 1.5;     // ignore frame times right after a change (shader compiles)
 
@@ -84,6 +91,22 @@ const TIERS = [
   { scale: 0.7,  godRays: true  },
   { scale: 0.55, godRays: false }
 ];
+
+// Shared look: one set of values drives the desktop post chain and the headset overlay.
+// The defaults reproduce the existing desktop look exactly.
+const DEFAULT_LOOK = {
+  intensity: 1.0,  // master multiplier applied to every effect below
+  bloom: 1.0,      // desktop light bleed
+  sunGlow: 1.0,    // desktop god rays; headset sun glow and light shafts
+  haze: 0.14,      // distance haze toward the environment color
+  vignette: 0.32,
+  grain: 0.06,
+  contrast: 1.04,
+  saturation: 1.0
+};
+const DESKTOP_BLOOM = 0.6;
+// Headset overlay values that match the desktop look. The overlay blends differently, so each needs its own scale.
+const HEADSET_MATCH = { haze: 0.05 / 0.14, vignette: 0.38 / 0.32, grain: 0.07 / 0.06 };
 
 const VERT = `
   varying vec2 vUv;
@@ -553,6 +576,8 @@ export function createVisuals(ctx) {
   let addedTarget = false;
   let meshCount = 0;
   let xrFrame = 0;
+  let xrCalm = 0;
+  const look = { ...DEFAULT_LOOK };
 
   // Environment state: tgt = what was detected, cur = smoothed values actually applied.
   let tgt = makeEnv();
@@ -1190,6 +1215,7 @@ export function createVisuals(ctx) {
       scene.add(camera);
       addedCamera = true;
     }
+    applyLook();
   }
 
   function updateLens() {
@@ -1205,7 +1231,7 @@ export function createVisuals(ctx) {
     if (useSun) {
       u.sunView.value.copy(cur.sunDir).transformDirection(tmpM);
       peakNormalize(cur.sun, u.sunColor.value);
-      u.sunAmount.value = cur.sunConf * 0.8;
+      u.sunAmount.value = cur.sunConf * 0.8 * look.sunGlow * look.intensity;
     } else {
       u.sunAmount.value = 0;
     }
@@ -1231,6 +1257,36 @@ export function createVisuals(ctx) {
   // -------------------------------------------------------------------------------------------
   // Desktop composer
   // -------------------------------------------------------------------------------------------
+  // Shared look. One set of values drives the desktop post chain and the headset overlay.
+  function setLook(partial) {
+    if (partial && typeof partial === 'object') {
+      for (const k of Object.keys(DEFAULT_LOOK)) {
+        const v = partial[k];
+        if (typeof v === 'number' && Number.isFinite(v)) look[k] = THREE.MathUtils.clamp(v, 0, 2);
+      }
+    }
+    applyLook();
+  }
+
+  function applyLook() {
+    const k = look.intensity;
+    if (grade) {
+      const u = grade.uniforms;
+      u.grain.value = look.grain * k;
+      u.vignette.value = look.vignette * k;
+      u.hazeAmount.value = look.haze * k;
+      u.contrast.value = 1 + (look.contrast - 1) * k;
+      u.saturation.value = 1 + (look.saturation - 1) * k;
+    }
+    if (bloom) bloom.strength = DESKTOP_BLOOM * look.bloom * k;
+    if (lensMat) {
+      const u = lensMat.uniforms;
+      u.grain.value = look.grain * k * HEADSET_MATCH.grain;
+      u.vignette.value = look.vignette * k * HEADSET_MATCH.vignette;
+      u.haze.value = look.haze * k * HEADSET_MATCH.haze;
+    }
+  }
+
   function effectPixelRatio() {
     const base = Math.min(renderer.getPixelRatio(), maxEffectPR);
     return Math.max(0.5, base * TIERS[tier].scale);
@@ -1249,6 +1305,7 @@ export function createVisuals(ctx) {
     grade = new ShaderPass(RealismGradeShader);
     composer.addPass(grade);
     setSize();
+    applyLook();
   }
 
   function dropComposer() {
@@ -1287,7 +1344,7 @@ export function createVisuals(ctx) {
       godRays.uniforms.sunUV.value.set(tmpA.x * 0.5 + 0.5, tmpA.y * 0.5 + 0.5);
       const off = Math.max(Math.abs(tmpA.x), Math.abs(tmpA.y));
       const t = THREE.MathUtils.clamp((off - 1.2) / 1.8, 0, 1);
-      const amount = 0.4 * (1 - t * t * (3 - 2 * t));
+      const amount = 0.4 * look.sunGlow * look.intensity * (1 - t * t * (3 - 2 * t));
       godRays.uniforms.intensity.value = amount;
       godRays.enabled = amount > 0.001;
     } else {
@@ -1317,21 +1374,36 @@ export function createVisuals(ctx) {
     }
   }
 
+  function xrBudgetMs() {
+    const hz = renderer.xr.getSession?.()?.frameRate || XR_DEFAULT_HZ;
+    return 1000 / hz;
+  }
+
+  function setXRTier(next) {
+    xrTier = next;
+    overloadTime = 0;
+    xrCalm = 0;
+    settle = SETTLE_SECONDS;
+    frameMs = xrBudgetMs();
+    console.info('[visuals] headset quality tier:', xrTier, ['full', 'shadow maps off', 'lens overlay off'][xrTier]);
+  }
+
   function adaptXR(dt) {
     if (settle > 0) { settle -= dt; return; }
     if (!(dt > 0) || dt > 0.25) return;
     frameMs += (dt * 1000 - frameMs) * 0.1;
-    if (frameMs > XR_OVERLOAD_MS) {
+    const budget = xrBudgetMs();
+    if (frameMs > budget * XR_OVERLOAD_MARGIN) {
+      xrCalm = 0;
       overloadTime += dt;
-      if (overloadTime > XR_OVERLOAD_SECONDS && xrTier < 2) {
-        xrTier++;
-        overloadTime = 0;
-        settle = SETTLE_SECONDS;
-        frameMs = 1000 / 72;
-        console.info('[visuals] headset quality step:', xrTier === 1 ? 'shadow maps off' : 'lens overlay off');
-      }
+      if (overloadTime > XR_OVERLOAD_SECONDS && xrTier < XR_MAX_TIER) setXRTier(xrTier + 1);
+    } else if (frameMs < budget * XR_CALM_MARGIN && xrTier > 0) {
+      overloadTime = 0;
+      xrCalm += dt;
+      if (xrCalm > XR_RECOVER_SECONDS) setXRTier(xrTier - 1);
     } else {
       overloadTime = Math.max(0, overloadTime - dt);
+      xrCalm = 0;
     }
   }
 
@@ -1492,9 +1564,19 @@ export function createVisuals(ctx) {
     // Headset, or desktop with a failed composer: lens overlay on a direct render.
     if (inXR || composerFailed) {
       if (inXR) adaptXR(dt);
-      if (!inXR || xrTier < 2) updateLens(); else hideLens();
+      if (!inXR || xrTier < XR_MAX_TIER) updateLens(); else hideLens();
       setMode(inXR ? 'headset (lens overlay)' : 'direct (lens overlay)');
-      renderer.render(scene, camera);
+      // Same tone-mapping curve as the desktop output pass; restored right after the draw.
+      const lensTM = renderer.toneMapping;
+      const lensExp = renderer.toneMappingExposure;
+      renderer.toneMapping = TONE_MAPPING;
+      renderer.toneMappingExposure = 1.0;
+      try {
+        renderer.render(scene, camera);
+      } finally {
+        renderer.toneMapping = lensTM;
+        renderer.toneMappingExposure = lensExp;
+      }
       return;
     }
 
@@ -1560,7 +1642,8 @@ export function createVisuals(ctx) {
       objectTint: objectTintKind,
       objectsTinted: smallItems.size,
       shadowCastingMeshes: meshCount,
-      fog: !!ownFog
+      fog: !!ownFog,
+      look: { ...look }
     };
   }
 
@@ -1586,6 +1669,8 @@ export function createVisuals(ctx) {
   return {
     setEnabled,
     isEnabled: () => enabled,
+    setLook,
+    getLook: () => ({ ...look }),
     getStatus,
     setSize,
     render,
